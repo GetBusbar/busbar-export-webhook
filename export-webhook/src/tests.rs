@@ -2319,3 +2319,37 @@ fn settings_schema_integer_tokens_match_native_parser() {
 #[cfg(test)]
 #[path = "loader_ownership_tests.rs"]
 mod loader_ownership_tests;
+
+/// W9: the delivery walk (`next_line` per line, then `cut_by_reload` on the
+/// rest) inspects each byte of the batch once, not each line twice.
+#[test]
+fn webhook_scans_each_line_once() {
+    let line = format!("{{\"pad\":\"{}\"}}\n", "x".repeat(1012));
+    let batch = line.repeat(16).into_bytes();
+    let w = Webhook::open(br#"{"url":"https://a.example/"}"#, &[], 1).expect("opens");
+    let (settings, generation) = w.current();
+    let mut at = Posting {
+        settings,
+        generation,
+        offset: 0,
+        issued: 0,
+        exchange: None,
+        bindings_pinned: false,
+    };
+    crate::wipe_probe::take_scanned();
+    let mut lines = 0;
+    while let Some((_, next)) = next_line(&batch, at.offset) {
+        lines += 1;
+        at.offset = next;
+        if w.cut_by_reload(&mut at, &batch[next.min(batch.len())..]) {
+            break;
+        }
+    }
+    assert_eq!(lines, 16);
+    let scanned = crate::wipe_probe::take_scanned();
+    assert!(
+        scanned <= batch.len() + 16,
+        "a {}-byte batch of 16 lines inspected {scanned} bytes",
+        batch.len()
+    );
+}

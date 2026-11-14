@@ -36,6 +36,21 @@ struct State {
 }
 
 thread_local! {
+    /// Bytes the delivery line walk (`next_line`) inspected on this thread.
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Adds `bytes` to this thread's line-walk count.
+pub(super) fn scanned(bytes: usize) {
+    SCANNED.with(|n| n.set(n.get() + bytes));
+}
+
+/// This thread's line-walk count, reset to zero.
+pub(super) fn take_scanned() -> usize {
+    SCANNED.with(|n| n.replace(0))
+}
+
+thread_local! {
     static STATE: RefCell<State> = const {
         RefCell::new(State { active: false, records: Vec::new() })
     };
