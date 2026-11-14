@@ -15,6 +15,8 @@ pub(super) mod admission_host;
 use admission_host::AdmissionHost;
 #[path = "tests/audit_fixes.rs"]
 mod audit_fixes;
+#[path = "tests/delivery_equivalence.rs"]
+mod delivery_equivalence;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -222,6 +224,16 @@ fn field(e: &Event, name: &str) -> String {
 
 fn settings(v: serde_json::Value) -> Settings {
     serde_json::from_value(v).expect("settings parse")
+}
+
+/// What became of one line POSTed to `url` with an auth header of value `header_value`, reported as
+/// the delivery loop reports it: through the settings prepared for them ([`Prepared::report`]).
+fn report(url: &str, header_value: Option<&str>, answered: Result<ExchangeResponse, ConnFailure>) {
+    let mut section = json!({ "url": url });
+    if let Some(value) = header_value {
+        section["auth_header"] = json!({ "name": "x-key", "value": value });
+    }
+    Prepared::new(settings(section)).report(answered);
 }
 
 fn reply(status: u16) -> Result<ExchangeResponse, ConnFailure> {

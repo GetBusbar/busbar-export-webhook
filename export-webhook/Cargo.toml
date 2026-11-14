@@ -32,6 +32,9 @@ zeroize = { workspace = true }
 # The sink's operator log lines, with the catalogue's `diag` banner field; the door's call capture
 # carries them to the instance's plugin log (THE DESIGN §11.2).
 tracing = { workspace = true }
+# The batch is split into lines with a vectorised newline search (the same crate the contract
+# already links).
+memchr = { workspace = true }
 
 [dev-dependencies]
 jsonschema = { workspace = true }
