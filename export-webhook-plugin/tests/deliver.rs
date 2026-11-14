@@ -254,6 +254,15 @@ fn deliver(p: &Plugin<Export>, d: &Dispatcher, batch: &str) -> String {
     ))
 }
 
+/// ONE `deliver` of `batch` with no ticket, through the real `Plugin::call`: it may not pend, so the
+/// connector is not reachable, answered as the call's outcome text.
+fn deliver_ticketless(p: &Plugin<Export>, batch: &str) -> String {
+    let (mut f, batch) = deliver_frame(batch);
+    let answer = called(&p.call(export::slot::DELIVER, &mut f));
+    drop(batch);
+    answer
+}
+
 /// The `deliver` frame for `batch`, and the memory it lends the op.
 fn deliver_frame(batch: &str) -> (Frame<DeliverIn, OutHead>, Arc<Vec<u8>>) {
     let batch: Arc<Vec<u8>> = Arc::new(batch.as_bytes().to_vec());
@@ -289,6 +298,7 @@ fn deliver_through_the_harness() {
     for dropped in [false, true] {
         records_in_one_post_per_line_out(dropped);
         a_bodiless_204_is_delivered_and_a_redirect_is_not_followed(dropped);
+        a_ticketless_delivery_is_refused_and_posts_nothing(dropped);
     }
     a_non_2xx_answer_drops_the_line_as_busbar_7071();
     a_transport_error_drops_the_line_as_busbar_7072();
@@ -372,6 +382,32 @@ fn records_in_one_post_per_line_out(dropped: bool) {
     assert!(
         naming(&host, "BUSBAR-70").is_empty(),
         "nothing dropped: {host:?}"
+    );
+}
+
+/// A `deliver` on no ticket cannot pend, so it can never reach the target: REFUSED with the
+/// `NoTicket` text, nothing POSTed and no drop line of its own. The host's audited shed path reports
+/// the batch once; READY would claim delivery of lines that were never attempted.
+fn a_ticketless_delivery_is_refused_and_posts_nothing(dropped: bool) {
+    seen();
+    let (p, _d, tape) = opened_door(
+        &serde_json::json!({ "url": format!("https://{}/in", far_end()) }),
+        dropped,
+    );
+    let answer = deliver_ticketless(&p, "{\"outcome\":\"ok\",\"ts\":1}\n");
+    assert_eq!(
+        answer,
+        format!(
+            "Refused lease=false {}",
+            busbar_contract::abi::sdk::conn::ConnFailure::NoTicket
+        ),
+        "dropped={dropped}"
+    );
+    assert!(seen().is_empty(), "nothing was POSTed");
+    let host = tape.take();
+    assert!(
+        naming(&host, "BUSBAR-70").is_empty(),
+        "no drop line of its own: {host:?}"
     );
 }
 
