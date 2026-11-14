@@ -52,3 +52,5 @@ busbar-contract = { workspace = true, features = ["test-seal"] }
 cdylib = ["BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB"]
 manifest = ["BUSBAR_TEST_EXPORT_WEBHOOK_MANIFEST"]
 declares = ["BUSBAR_TEST_EXPORT_WEBHOOK_DECLARES"]
+[lints]
+workspace = true
