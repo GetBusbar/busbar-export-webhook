@@ -817,7 +817,7 @@ fn the_settings_schema_marks_no_nested_secret() {
         .expect("the settings schema is JSON");
     let props = schema["properties"].as_object().expect("root properties");
     let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
-    keys.sort_unstable();
+    keys.sort();
     assert_eq!(
         keys,
         [
