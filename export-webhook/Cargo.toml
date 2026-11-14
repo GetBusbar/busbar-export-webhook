@@ -45,3 +45,5 @@ base64 = { workspace = true }
 
 [package.metadata.busbar.test-contexts]
 config_migrate_export = [{ path = "tests/root/config_migrate.rs" }]
+[lints]
+workspace = true
