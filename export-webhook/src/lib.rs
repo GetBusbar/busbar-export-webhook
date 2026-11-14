@@ -1000,7 +1000,8 @@ struct Posting {
 }
 
 /// `deliver`: each line of the batch POSTed in order, one exchange after another; fire-and-forget,
-/// so READY whatever became of the lines, PENDING while an exchange runs.
+/// so READY whatever became of the lines, PENDING while an exchange runs. A call on no ticket is
+/// REFUSED with the `NoTicket` text: its lines were never attempted.
 pub(crate) struct Deliver;
 
 impl SafeSlot for Deliver {
@@ -1016,6 +1017,12 @@ impl SafeSlot for Deliver {
         let Some(h) = instance.get() else {
             return out.fail(Refusal::refused(NO_INSTANCE));
         };
+        // Every line is POSTed through the connector, and a ticketless call cannot pend, so the batch
+        // could never be sent. REFUSED (deterministic, not retried) hands the drop to the host's
+        // audited shed path; answering READY would claim delivery of a dropped batch.
+        if instance.ticket().is_none() {
+            return out.fail(Refusal::refused(ConnFailure::NoTicket.to_string()));
+        }
         let hook = h.life();
 
         let batch = input.field(|i| &i.batch).bytes();
