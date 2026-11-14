@@ -6,6 +6,10 @@
 use busbar_contract::abi::sdk::url as sdk_url;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+#[path = "tests/cuts_equivalence.rs"]
+mod cuts_equivalence;
+
 /// What a redacted part becomes.
 const REDACTED: &str = "***";
 
@@ -58,6 +62,72 @@ pub(crate) fn unparsed_target(url: &str) -> String {
 /// are cut too, for a receiver may echo its request back: the `Authorization: Basic` value the
 /// userinfo became, its base64 token, and the `auth_header` value (`header_value`).
 pub fn scrub(text: &str, url: &str, header_value: Option<&str>) -> String {
+    sdk_url::scrub(text, parts(url, header_value), true)
+}
+
+/// What [`scrub`] cuts for one target and auth header, worked out once: the SDK's own cut order
+/// (`sdk::url::scrub`'s: each part as written and as serde quotes it, empties dropped, longest
+/// first, adjacent repeats dropped), held wiped. [`Cuts::scrub`] gives exactly the text [`scrub`]
+/// gives for the same target and header, without re-parsing the url or re-deriving, decoding and
+/// quoting every part per failure.
+pub struct Cuts(Zeroizing<Vec<String>>);
+
+impl Cuts {
+    /// The cut order for the target `url` and the auth header's value.
+    pub fn new(url: &str, header_value: Option<&str>) -> Self {
+        let mut parts = Zeroizing::new(parts(url, header_value));
+        let mut order = Zeroizing::new(Vec::with_capacity(parts.len() * 2));
+        // The SDK's `quoted` expansion, part by part: the part, then its serde-quoted body.
+        for part in parts.iter_mut() {
+            let escaped = Zeroizing::new(format!("{part:?}"));
+            order.push(std::mem::take(part));
+            order.push(escaped[1..escaped.len() - 1].to_string());
+        }
+        order.retain(|p| !p.is_empty());
+        order.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        order.dedup_by(|removed, kept| {
+            if removed == kept {
+                zeroize::Zeroize::zeroize(removed);
+                true
+            } else {
+                false
+            }
+        });
+        for part in order.iter() {
+            crate::wipe_probe::watch("redaction part", part.as_bytes());
+        }
+        Self(order)
+    }
+
+    /// `text` with every cut made, as [`scrub`] makes them. The SDK applies the order (already its
+    /// own, so its sort and dedup leave it as it is) to `text` part by part, replacing every
+    /// occurrence with `***`. A part that holds no `*` and is not in `text` never matches: the
+    /// cuts only insert `***`, so a `*`-free stretch of the text being cut is a stretch of `text`.
+    /// Only the parts that can match are handed over (copied, the SDK wipes them); when leaving
+    /// the others out would put two equal parts side by side (the SDK would drop one of them), the
+    /// whole order is.
+    pub fn scrub(&self, text: &str) -> String {
+        let mut kept: Zeroizing<Vec<String>> = Zeroizing::new(Vec::new());
+        let mut adjacent = false;
+        for part in self.0.iter() {
+            if part.contains('*') || text.contains(part.as_str()) {
+                if kept.last() == Some(part) {
+                    adjacent = true;
+                    break;
+                }
+                kept.push(part.clone());
+            }
+        }
+        if adjacent {
+            kept = Zeroizing::new(self.0.to_vec());
+        }
+        sdk_url::scrub(text, std::mem::take(&mut *kept), false)
+    }
+}
+
+/// The parts [`scrub`] cuts for the target `url` and the auth header's value, before the SDK expands
+/// and orders them: each as written, then each percent-decoded (`sdk::url::and_decoded`).
+fn parts(url: &str, header_value: Option<&str>) -> Vec<String> {
     let mut parts = Zeroizing::new(vec![url.to_string(), crate::mask_url(url)]);
     if let Ok(u) = crate::parsed_url(url) {
         if !matches!(u.path(), "" | "/") {
@@ -90,11 +160,7 @@ pub fn scrub(text: &str, url: &str, header_value: Option<&str>) -> String {
     for part in parts.iter() {
         crate::wipe_probe::watch("redaction part", part.as_bytes());
     }
-    sdk_url::scrub(
-        text,
-        sdk_url::and_decoded(std::mem::take(&mut *parts)),
-        true,
-    )
+    sdk_url::and_decoded(std::mem::take(&mut *parts))
 }
 
 /// Every credential-bearing scalar the settings JSON holds: every string, number (as serde names
