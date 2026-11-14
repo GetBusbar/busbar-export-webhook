@@ -45,7 +45,11 @@ fn output<O: busbar_plugin_loader::dispatch::OutFrame + busbar_contract::abi::sd
 
 /// Concurrent delivery may still be crossing the binding gate. The dispatcher owns
 /// this lifecycle ticket and its settings until REFRESH is admitted and completes.
-fn refresh_resumed(p: &Plugin<Export>, d: &Dispatcher, settings: &[u8]) -> Called {
+fn refresh_resumed(
+    p: &Plugin<Export>,
+    d: &Dispatcher,
+    settings: &[u8],
+) -> busbar_plugin_loader::dispatch::Called {
     let bytes = Arc::new(settings.to_vec());
     let mut i: busbar_contract::abi::mechanism::lifecycle::RefreshIn = input();
     i.settings = json(&bytes);
