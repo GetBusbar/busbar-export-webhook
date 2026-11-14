@@ -23,6 +23,8 @@ busbar-contract = { workspace = true }
 # The settings shape (`deny_unknown_fields`, so the operator's typo is the same refusal it was).
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The line walk finds each newline with SIMD; already in the lock through serde_json.
+memchr = { workspace = true }
 # The WHATWG parser the sink reads its target by: the request's path and query, the userinfo's Basic
 # value, the ambiguous-url refusal and the masked target its own lines name.
 url = { workspace = true }
