@@ -1,4 +1,8 @@
 {
+  "contract_abi": {
+    "min": 4,
+    "max": 4
+  },
   "metrics": [
     {
       "name": "busbar_webhook_logs_dropped_total",
