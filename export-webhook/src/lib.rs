@@ -480,11 +480,9 @@ impl Webhook {
             Admission::Admitted(settings, generation) => Some((settings, generation)),
             Admission::Disabled => None,
             Admission::Unsettled(failure, settings) => {
-                // Precompute the scrubbed text and log target once for the whole batch instead of
-                // re-parsing the URL and re-running scrub for each line (the inputs are identical).
-                let header_value = settings.auth_header.as_ref().map(|h| h.value.as_str());
-                let target = log_target(&settings.url).to_string();
-                let error_kind = scrub(&failure.to_string(), &settings.url, header_value);
+                // The scrubbed text once for the whole batch (the inputs are identical per line).
+                let target = &settings.log_target;
+                let error_kind = settings.scrub(&failure.to_string());
                 let mut from = 0;
                 while let Some((_, next)) = next_line(batch, from) {
                     tracing::warn!(
@@ -504,9 +502,7 @@ impl Webhook {
     /// lines remain and the target or credentials changed, BUSBAR-7109 is raised once and the rest
     /// is dropped.
     fn cut_by_reload(&self, at: &mut Posting, rest: &[u8]) -> bool {
-        // Another line remains iff any byte of the rest is not a newline; this stops at the
-        // rest's first byte in practice instead of scanning the whole next line.
-        if at.bindings_pinned || !rest.iter().any(|b| *b != b'\n') || !self.reloaded_since(at) {
+        if at.bindings_pinned || !has_line(rest) || !self.reloaded_since(at) {
             return false;
         }
         let dropped = rest
@@ -540,7 +536,6 @@ fn next_line(batch: &[u8], from: usize) -> Option<(&[u8], usize)> {
     let mut start = from;
     while start < batch.len() {
         let end = memchr::memchr(b'\n', &batch[start..]).map_or(batch.len(), |i| start + i);
-        wipe_probe::scanned((end + 1).min(batch.len()) - start);
         if end > start {
             return Some((&batch[start..end], end + 1));
         }
