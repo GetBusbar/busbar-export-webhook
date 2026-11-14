@@ -91,6 +91,7 @@ use busbar_contract::abi::sdk::mask::mask_url;
 use busbar_contract::abi::sdk::migrate::{Migrate, Migrated};
 use busbar_contract::abi::sdk::url::{self as sdk_url, Userinfo};
 use busbar_contract::abi::sdk::{Instance, Lent, Out, Safe, SafeSlot};
+use busbar_contract::secure::SecureString;
 
 /// The plugin's canonical name.
 pub const NAME: &str = "busbar-export-webhook";
@@ -205,9 +206,12 @@ busbar_contract::statement_extensions!(EXTENSIONS: [
     (busbar_contract::abi::mechanism::extensions::EXT_REFERENCE_FIELDS, br#"["url"]"#),
 ]);
 
+/// The settings schema this plugin's Statement publishes.
+pub(crate) const SETTINGS_SCHEMA: &[u8] = include_bytes!("../settings.schema.json");
+
 /// This plugin's Statement: its name, version, its in-flight ceiling, alias, stream and need.
 pub(crate) const STATEMENT: Statement = Statement {
-    settings_schema: Blob::json(include_bytes!("../settings.schema.json")),
+    settings_schema: Blob::json(SETTINGS_SCHEMA),
     secret_refs: SECRET_REFS.as_ptr(),
     secret_refs_len: SECRET_REFS.len(),
     extensions: EXTENSIONS,
@@ -225,15 +229,16 @@ fn parse(settings: &[u8]) -> Result<Settings, Refusal> {
     let value = SettingsValue::from(settings_value(settings)?);
     wipe_probe::watch_value("settings JSON", &value);
 
-    let mut credentials = zeroize::Zeroizing::new(config::settings_credentials(&value));
+    let mut credentials = config::settings_credentials(&value);
     let settings: Settings =
         serde::Deserialize::deserialize(&*value).map_err(|e: serde_json::Error| {
-            let detail = zeroize::Zeroizing::new(format!("settings: {e}"));
-            Refusal::failed(sdk_url::scrub(
-                &detail,
-                std::mem::take(&mut *credentials),
-                true,
-            ))
+            let detail = SecureString::from_args(format_args!("settings: {e}"));
+            // Handed to the SDK scrub, which wipes each part.
+            let parts = std::mem::take(&mut credentials)
+                .into_iter()
+                .map(SecureString::into_string)
+                .collect();
+            Refusal::failed(sdk_url::scrub(&detail, parts, true))
         })?;
     if let Some(refusal) = ambiguous_url(&settings.url) {
         return Err(Refusal::failed(refusal));
@@ -293,7 +298,7 @@ fn parse_to_run(settings: &[u8]) -> Result<Settings, Refusal> {
 /// words are the SDK's (`sdk::url::ambiguous_url`); the parse is this plugin's own WHATWG reader,
 /// the one its target is dialled by.
 pub(crate) fn ambiguous_url(url: &str) -> Option<String> {
-    let from_path = zeroize::Zeroizing::new(match parsed_url(url) {
+    let from_path = SecureString::from(match parsed_url(url) {
         Ok(parsed) => parsed[url::Position::BeforePath..].to_string(),
         Err(_) if url.contains('@') => "@".to_string(),
         Err(_) => return None,
@@ -865,13 +870,14 @@ fn check_values<'a>(
         .filter_map(|(i, (name, s))| match serde::Deserialize::deserialize(s) {
             Ok(settings) => Some((i, name, settings)),
             Err(e) => {
-                let mut credentials = zeroize::Zeroizing::new(config::settings_credentials(s));
-                let detail = zeroize::Zeroizing::new(format!("{e}"));
-                let scrubbed = sdk_url::scrub(
-                    &detail,
-                    sdk_url::and_decoded(std::mem::take(&mut *credentials)),
-                    true,
-                );
+                let credentials = config::settings_credentials(s);
+                let detail = SecureString::from_args(format_args!("{e}"));
+                // Handed to the SDK, which wipes each part.
+                let parts = credentials
+                    .into_iter()
+                    .map(SecureString::into_string)
+                    .collect();
+                let scrubbed = sdk_url::scrub(&detail, sdk_url::and_decoded(parts), true);
                 errors.push(format!(
                     "export.{name}: settings could not be parsed (#{i}): {scrubbed}"
                 ));

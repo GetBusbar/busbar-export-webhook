@@ -7,7 +7,7 @@ use std::fmt::{self, Write as _};
 use std::ops::Deref;
 
 use busbar_contract::abi::sdk::url as sdk_url;
-use zeroize::Zeroizing;
+use busbar_contract::secure::SecureString;
 
 #[cfg(test)]
 #[path = "tests/cuts_equivalence.rs"]
@@ -149,30 +149,25 @@ pub fn scrub(text: &str, url: &str, header_value: Option<&str>) -> String {
 /// first, adjacent repeats dropped), held wiped. [`Cuts::scrub`] gives exactly the text [`scrub`]
 /// gives for the same target and header, without re-parsing the url or re-deriving, decoding and
 /// quoting every part per failure.
-pub struct Cuts(Zeroizing<Vec<String>>);
+pub struct Cuts(Vec<SecureString>);
 
 impl Cuts {
     /// The cut order for the target `url` and the auth header's value.
     pub fn new(url: &str, header_value: Option<&str>) -> Self {
-        let mut parts = Zeroizing::new(parts(url, header_value));
-        let mut order = Zeroizing::new(Vec::with_capacity(parts.len() * 2));
+        let parts = parts(url, header_value);
+        // Each part is held in custody; the list's own block holds only pointers and lengths.
+        let mut order: Vec<SecureString> = Vec::with_capacity(parts.len() * 2);
         // The SDK's `quoted` expansion, part by part: the part, then its serde-quoted body.
-        for part in parts.iter_mut() {
-            let escaped = Zeroizing::new(format!("{part:?}"));
-            order.push(std::mem::take(part));
-            order.push(escaped[1..escaped.len() - 1].to_string());
+        for part in parts {
+            let escaped = SecureString::from_args(format_args!("{part:?}"));
+            let body = SecureString::from(&escaped[1..escaped.len() - 1]);
+            order.push(SecureString::from(part));
+            order.push(body);
         }
         order.retain(|p| !p.is_empty());
         order.sort_by_key(|p| std::cmp::Reverse(p.len()));
-        order.dedup_by(|removed, kept| {
-            if removed == kept {
-                zeroize::Zeroize::zeroize(removed);
-                true
-            } else {
-                false
-            }
-        });
-        for part in order.iter() {
+        order.dedup();
+        for part in &order {
             crate::wipe_probe::watch("redaction part", part.as_bytes());
         }
         Self(order)
@@ -186,64 +181,71 @@ impl Cuts {
     /// the others out would put two equal parts side by side (the SDK would drop one of them), the
     /// whole order is.
     pub fn scrub(&self, text: &str) -> String {
-        let mut kept: Zeroizing<Vec<String>> = Zeroizing::new(Vec::new());
+        let mut kept: Vec<&SecureString> = Vec::new();
         let mut adjacent = false;
-        for part in self.0.iter() {
+        for part in &self.0 {
             if part.contains('*') || text.contains(part.as_str()) {
-                if kept.last() == Some(part) {
+                if kept.last() == Some(&part) {
                     adjacent = true;
                     break;
                 }
-                kept.push(part.clone());
+                kept.push(part);
             }
         }
-        if adjacent {
-            kept = Zeroizing::new(self.0.to_vec());
-        }
-        sdk_url::scrub(text, std::mem::take(&mut *kept), false)
+        let handed: Vec<String> = if adjacent {
+            self.0.iter().map(|p| p.as_str().to_owned()).collect()
+        } else {
+            kept.into_iter().map(|p| p.as_str().to_owned()).collect()
+        };
+        sdk_url::scrub(text, handed, false)
     }
 }
 
 /// The parts [`scrub`] cuts for the target `url` and the auth header's value, before the SDK expands
-/// and orders them: each as written, then each percent-decoded (`sdk::url::and_decoded`).
+/// and orders them: each as written, then each percent-decoded (`sdk::url::and_decoded`). Handed to
+/// the SDK (which wipes each part) or adopted into custody by [`Cuts::new`].
 fn parts(url: &str, header_value: Option<&str>) -> Vec<String> {
-    let mut parts = Zeroizing::new(vec![url.to_string(), crate::mask_url(url)]);
+    // Each part is held in custody; the list's own block holds only pointers and lengths.
+    let mut parts: Vec<SecureString> = Vec::with_capacity(9);
+    parts.push(SecureString::from(url));
+    parts.push(SecureString::from(crate::mask_url(url)));
     if let Ok(u) = crate::parsed_url(url) {
         if !matches!(u.path(), "" | "/") {
-            busbar_contract::secure::push(&mut parts, u.path().to_string());
+            parts.push(SecureString::from(u.path()));
         }
         if let Some(q) = u.query().filter(|q| !q.is_empty()) {
-            busbar_contract::secure::push(&mut parts, q.to_string());
+            parts.push(SecureString::from(q));
         }
         if let Some(p) = u.password().filter(|p| !p.is_empty()) {
-            busbar_contract::secure::push(&mut parts, p.to_string());
+            parts.push(SecureString::from(p));
         }
         if !u.username().is_empty() {
-            busbar_contract::secure::push(&mut parts, u.username().to_string());
+            parts.push(SecureString::from(u.username()));
         }
     }
     if let Some(basic) = crate::basic_authorization(url) {
-        if let Some(part) = basic.strip_prefix("Basic ").map(str::to_owned) {
-            busbar_contract::secure::push(&mut parts, part);
+        let basic = SecureString::from(basic);
+        if let Some(part) = basic.strip_prefix("Basic ") {
+            parts.push(SecureString::from(part));
         }
-        busbar_contract::secure::push(&mut parts, basic);
+        parts.push(basic);
     }
-    if let Some(part) = header_value.filter(|v| !v.is_empty()).map(str::to_owned) {
-        busbar_contract::secure::push(&mut parts, part);
+    if let Some(part) = header_value.filter(|v| !v.is_empty()) {
+        parts.push(SecureString::from(part));
     }
     if let Some(value) = header_value {
         let value = value.trim_ascii_start();
         if let Some((scheme, credential)) = value.split_once(|c: char| c.is_ascii_whitespace()) {
             if scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic") {
                 let credential = credential.trim_ascii();
-                if let Some(part) = (!credential.is_empty()).then(|| credential.to_owned()) {
-                    busbar_contract::secure::push(&mut parts, part);
+                if !credential.is_empty() {
+                    parts.push(SecureString::from(credential));
                 }
             }
         }
     }
-    for part in parts.iter() {
+    for part in &parts {
         crate::wipe_probe::watch("redaction part", part.as_bytes());
     }
-    sdk_url::and_decoded(std::mem::take(&mut *parts))
+    sdk_url::and_decoded(parts.into_iter().map(SecureString::into_string).collect())
 }

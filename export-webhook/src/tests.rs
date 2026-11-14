@@ -707,7 +707,6 @@ fn ready_reads_the_hosts_refusal_and_names_the_current_setting() {
 /// THE CHECK SLOT THROUGH THE DOOR: the phase maps to its check, its findings are leased as JSON,
 /// and an unknown phase is refused.
 #[test]
-#[allow(unsafe_code)]
 fn the_check_slot_maps_its_phase_and_leases_the_findings() {
     let probe = crate::wipe_probe::Probe::start();
     use busbar_contract::abi::export::{
@@ -731,13 +730,7 @@ fn the_check_slot_maps_its_phase_and_leases_the_findings() {
         input.instances_len = rows.len();
         let mut frame = Frame::new(input, blank_out::<CheckOut>());
         let called = plugin.call(busbar_contract::abi::export::slot::CHECK, &mut frame);
-        let owned = if frame.out.findings.len == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: the actual loader judged these findings and the result lease is live.
-            unsafe { std::slice::from_raw_parts(frame.out.findings.ptr, frame.out.findings.len) }
-                .to_vec()
-        };
+        let findings_len = frame.out.findings.len;
         if called.lease != 0 {
             let mut release: busbar_contract::abi::mechanism::lifecycle::ReleaseIn = blank_in();
             release.lease = called.lease;
@@ -754,7 +747,7 @@ fn the_check_slot_maps_its_phase_and_leases_the_findings() {
                 Outcome::Ready
             );
         }
-        (called, owned)
+        (called, findings_len)
     };
     let expected = self::check(
         CheckPhase::Instances,
@@ -764,13 +757,23 @@ fn the_check_slot_maps_its_phase_and_leases_the_findings() {
         )],
     );
     assert!(!expected.is_empty(), "a 0-second deadline is a finding");
-    let (found, owned) = check(CHECK_PHASE_INSTANCES);
+    let (found, findings_len) = check(CHECK_PHASE_INSTANCES);
     assert_eq!(found.outcome, Outcome::Ready);
-    let lines: Vec<String> = serde_json::from_slice(&owned).expect("a JSON array");
+    assert_ne!(findings_len, 0, "the findings are leased");
+    // The leased findings, read back through the loader's own check path (a JSON array).
+    let lines = busbar_plugin_loader::export_door::check(
+        &plugin,
+        CHECK_PHASE_INSTANCES,
+        &[(
+            "w".to_string(),
+            busbar_contract::secure::SecureVec::from(&check_settings[..]),
+        )],
+    )
+    .expect("a JSON array");
     assert_eq!(lines, expected);
-    let (limits, owned) = check(CHECK_PHASE_LIMITS);
+    let (limits, findings_len) = check(CHECK_PHASE_LIMITS);
     assert_eq!(limits.outcome, Outcome::Ready);
-    assert!(owned.is_empty(), "{owned:?}");
+    assert_eq!(findings_len, 0);
     let (unknown, _) = check(7);
     assert_eq!(unknown.outcome, Outcome::Refused);
     assert_eq!(
@@ -2126,17 +2129,15 @@ fn production_sources_hold_no_inline_test_code() {
 /// The advertised schema covers production parser compatibility and the later per-instance
 /// deadline checks. The cross-instance minimum is deliberately tested with a positive sibling.
 #[test]
-#[allow(unsafe_code)]
 fn settings_schema_matches_lifecycle() {
-    use busbar_contract::abi::mechanism::{call::BLOB_JSON, door::Door};
-    // SAFETY: the linked door and its Statement/schema are static program data.
-    let statement = unsafe { &*Door::read_parts(crate::door()).statement };
-    let blob = &statement.settings_schema;
+    use crate::{SETTINGS_SCHEMA, STATEMENT};
+    use busbar_contract::abi::mechanism::call::BLOB_JSON;
+    let blob = &STATEMENT.settings_schema;
     assert_eq!(blob.fmt, BLOB_JSON);
     assert_eq!(blob.flags, 0);
-    assert!(!blob.ptr.is_null());
-    // SAFETY: this is the immutable schema published by the linked door above.
-    let bytes = unsafe { std::slice::from_raw_parts(blob.ptr, blob.len) };
+    assert_eq!(blob.ptr, SETTINGS_SCHEMA.as_ptr());
+    assert_eq!(blob.len, SETTINGS_SCHEMA.len());
+    let bytes = SETTINGS_SCHEMA;
     assert_eq!(bytes, include_bytes!("../settings.schema.json"));
     let schema: serde_json::Value = serde_json::from_slice(bytes).expect("schema JSON");
     let validator = settings_profile::validator(&schema).expect("valid JSON Schema");

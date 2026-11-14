@@ -4,9 +4,10 @@
 //! The `settings:` grammar of an `export.<name>.module: request-log-webhook` instance — config
 //! grammar, tracked by the config-schema gate here, where the sink that reads it lives.
 
+use busbar_contract::secure::SecureString;
 use serde::de::{self, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// `settings:` of an `export.<name>.module: request-log-webhook` instance — relocated from the retired
 /// `observability` webhook keys. Also absorbs the retired `generic-webhook` exporter: its ONLY extra
@@ -39,7 +40,7 @@ pub struct WebhookSettings {
 #[serde(rename = "WebhookSettings", deny_unknown_fields)]
 struct ParsedSettings {
     #[serde(deserialize_with = "wiped_url")]
-    url: Zeroizing<String>,
+    url: SecureString,
     #[serde(default)]
     auth_header: Option<ExportAuthHeader>,
     #[serde(default = "default_max_inflight")]
@@ -48,14 +49,15 @@ struct ParsedSettings {
     delivery_timeout_secs: u64,
 }
 
-fn wiped_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Zeroizing<String>, D::Error> {
-    url_string(d).map(Zeroizing::new)
+fn wiped_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SecureString, D::Error> {
+    url_string(d).map(SecureString::from)
 }
 
 impl From<ParsedSettings> for WebhookSettings {
-    fn from(mut parsed: ParsedSettings) -> Self {
+    fn from(parsed: ParsedSettings) -> Self {
         Self {
-            url: std::mem::take(&mut *parsed.url),
+            // Handed straight to the settings, which wipe it on drop.
+            url: parsed.url.into_string(),
             auth_header: parsed.auth_header,
             max_inflight_deliveries: parsed.max_inflight_deliveries,
             delivery_timeout_secs: parsed.delivery_timeout_secs,
@@ -93,7 +95,7 @@ impl std::fmt::Debug for WebhookSettings {
 pub struct ExportAuthHeader {
     pub name: String,
     /// The credential, wiped from memory when the header is dropped.
-    pub value: Zeroizing<String>,
+    pub value: SecureString,
 }
 
 /// The header's fields, in the order serde names them.
@@ -135,7 +137,7 @@ impl<'de> Visitor<'de> for HeaderVisitor {
             .ok_or_else(|| de::Error::invalid_length(0, &EXPECTED))?;
         let value = seq
             .next_element::<String>()?
-            .map(Zeroizing::new)
+            .map(SecureString::from)
             .ok_or_else(|| de::Error::invalid_length(1, &EXPECTED))?;
         Ok(ExportAuthHeader { name, value })
     }
@@ -143,12 +145,12 @@ impl<'de> Visitor<'de> for HeaderVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ExportAuthHeader, A::Error> {
         let (mut name, mut value) = (None, None);
         while let Some(key) = map.next_key::<String>()? {
-            let key = Zeroizing::new(key);
+            let key = SecureString::from(key);
             match key.as_str() {
                 "name" if name.is_some() => return Err(de::Error::duplicate_field("name")),
                 "name" => name = Some(map.next_value::<String>()?),
                 "value" if value.is_some() => return Err(de::Error::duplicate_field("value")),
-                "value" => value = Some(Zeroizing::new(map.next_value::<String>()?)),
+                "value" => value = Some(SecureString::from(map.next_value::<String>()?)),
                 _ => return Err(de::Error::unknown_field(REDACTED_KEY, HEADER_FIELDS)),
             }
         }
@@ -184,17 +186,17 @@ fn default_timeout_secs() -> u64 {
 /// Every credential-bearing scalar the settings JSON holds: every string, number (as serde names
 /// it) and map key under `auth_header` except the header's `name`, or the whole of settings that
 /// are not a section. These are what serde may quote back in a shape refusal.
-pub(crate) fn settings_credentials(settings: &serde_json::Value) -> Vec<String> {
-    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+pub(crate) fn settings_credentials(settings: &serde_json::Value) -> Vec<SecureString> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<SecureString>) {
         match v {
-            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::String(s) => out.push(SecureString::from(s.as_str())),
             serde_json::Value::Number(n) => {
-                let ryu = n.to_string();
+                let ryu = SecureString::from_args(format_args!("{n}"));
                 // serde's error messages format floats with std's Display (`12345678901234568000000`)
                 // rather than ryu's (`1.2345678901234568e22`), so collect both representations when
                 // they differ, ensuring the scrub covers the text serde would produce.
                 if let Some(f) = n.as_f64() {
-                    let display = format!("{f}");
+                    let display = SecureString::from_args(format_args!("{f}"));
                     if display != ryu {
                         out.push(display);
                     }
@@ -208,7 +210,7 @@ pub(crate) fn settings_credentials(settings: &serde_json::Value) -> Vec<String> 
                         continue;
                     }
                     if k != "name" && k != "value" {
-                        out.push(k.clone());
+                        out.push(SecureString::from(k.as_str()));
                     }
                     walk(v, out);
                 }
@@ -226,4 +228,10 @@ pub(crate) fn settings_credentials(settings: &serde_json::Value) -> Vec<String> 
         crate::wipe_probe::watch("settings credential copy", credential.as_bytes());
     }
     out
+}
+
+/// Wipe a parsed URL's own serialization as it is dropped: `Url` converts into its `String`
+/// without a copy, and custody wipes it. Off the request path (a parsed url drops once per use).
+pub(crate) fn wipe_url(url: url::Url) {
+    drop(SecureString::from(String::from(url)));
 }
