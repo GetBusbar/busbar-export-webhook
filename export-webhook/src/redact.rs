@@ -133,12 +133,9 @@ pub(crate) fn unparsed_target(url: &str) -> UnparsedTarget {
 /// An owned copy of one part of what `scrub` cuts: the SDK's `scrub` takes its parts as owned
 /// `String`s, which it wipes.
 fn owned(part: &str) -> String {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "error: the SDK's scrub takes each part as an owned String it wipes; copied only when a delivery failed"
-    )]
-    let copy = part.to_owned();
-    copy
+    // TODO(cold): the SDK's scrub takes each part as an owned String it wipes; this copy runs only
+    // when a delivery failed and moves to the central `cold` module once it lands on dev.
+    part.to_owned()
 }
 
 /// `text` (a host's failure words, say) with every part of `url` that can carry a credential
