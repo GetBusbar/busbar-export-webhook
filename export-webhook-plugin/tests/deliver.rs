@@ -264,8 +264,8 @@ fn deliver_ticketless(p: &Plugin<Export>, batch: &str) -> String {
 }
 
 /// The `deliver` frame for `batch`, and the memory it lends the op.
-fn deliver_frame(batch: &str) -> (Frame<DeliverIn, OutHead>, Arc<[u8]>) {
-    let batch: Arc<[u8]> = Arc::from(batch.as_bytes());
+fn deliver_frame(batch: &str) -> (Frame<DeliverIn, OutHead>, Arc<Vec<u8>>) {
+    let batch: Arc<Vec<u8>> = Arc::new(batch.as_bytes().to_vec());
     let mut f: Frame<DeliverIn, OutHead> = Frame::new(input(), calls::output());
     f.input.op_id = [1; 16];
     f.input.stream = export::ExportStream::Logs as u8;
