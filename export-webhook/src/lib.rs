@@ -507,6 +507,7 @@ fn next_line(batch: &[u8], from: usize) -> Option<(&[u8], usize)> {
             .iter()
             .position(|b| *b == b'\n')
             .map_or(batch.len(), |i| start + i);
+        wipe_probe::scanned((end + 1).min(batch.len()) - start);
         if end > start {
             return Some((&batch[start..end], end + 1));
         }
