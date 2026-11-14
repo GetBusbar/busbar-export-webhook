@@ -47,6 +47,22 @@ mod ownership_tests;
 #[path = "tests/wipe_probe.rs"]
 mod wipe_probe;
 // The shipped build's wipe-probe hooks, which observe nothing (the test build's are its observer).
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 #[cfg(not(test))]
 #[path = "wipe_probe_off.rs"]
 mod wipe_probe;
@@ -123,7 +139,25 @@ pub(crate) const MAX_INFLIGHT: u32 = u32::MAX;
 pub(crate) const NEED: u32 = 0;
 
 mod config;
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 mod owners;
+// Not request-path marked: `redact::owned` copies failure text the SDK scrub takes as owned
+// Strings (TODO(cold): mark it again once the central `cold` module is on dev).
 mod redact;
 
 fn parsed_url(text: &str) -> Result<owners::ParsedUrl, url::ParseError> {
@@ -191,7 +225,7 @@ fn parse(settings: &[u8]) -> Result<Settings, Refusal> {
     let value = SettingsValue::from(settings_value(settings)?);
     wipe_probe::watch_value("settings JSON", &value);
 
-    let mut credentials = zeroize::Zeroizing::new(redact::settings_credentials(&value));
+    let mut credentials = zeroize::Zeroizing::new(config::settings_credentials(&value));
     let settings: Settings =
         serde::Deserialize::deserialize(&*value).map_err(|e: serde_json::Error| {
             let detail = zeroize::Zeroizing::new(format!("settings: {e}"));
@@ -446,9 +480,11 @@ impl Webhook {
             Admission::Admitted(settings, generation) => Some((settings, generation)),
             Admission::Disabled => None,
             Admission::Unsettled(failure, settings) => {
-                // The scrubbed text once for the whole batch (the inputs are identical per line).
-                let target = &settings.log_target;
-                let error_kind = settings.scrub(&failure.to_string());
+                // Precompute the scrubbed text and log target once for the whole batch instead of
+                // re-parsing the URL and re-running scrub for each line (the inputs are identical).
+                let header_value = settings.auth_header.as_ref().map(|h| h.value.as_str());
+                let target = log_target(&settings.url).to_string();
+                let error_kind = scrub(&failure.to_string(), &settings.url, header_value);
                 let mut from = 0;
                 while let Some((_, next)) = next_line(batch, from) {
                     tracing::warn!(
@@ -833,7 +869,7 @@ fn check_values<'a>(
         .filter_map(|(i, (name, s))| match serde::Deserialize::deserialize(s) {
             Ok(settings) => Some((i, name, settings)),
             Err(e) => {
-                let mut credentials = zeroize::Zeroizing::new(redact::settings_credentials(s));
+                let mut credentials = zeroize::Zeroizing::new(config::settings_credentials(s));
                 let detail = zeroize::Zeroizing::new(format!("{e}"));
                 let scrubbed = sdk_url::scrub(
                     &detail,
@@ -1158,6 +1194,22 @@ impl SafeSlot for Check {
     }
 }
 
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 mod table {
     use super::{Check, Deliver, Safe, Webhook};
     use busbar_contract::abi::sdk::export::{NoScrape, NoServe, Quiet};
