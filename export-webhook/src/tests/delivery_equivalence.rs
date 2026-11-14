@@ -131,6 +131,6 @@ fn a_line_reported_through_the_prepared_settings_is_the_reported_line() {
             let got = logged(|| prepared.report(cached));
             assert_eq!(got, want, "{url}");
         }
-        assert_eq!(prepared.log_target, log_target(url));
+        assert_eq!(prepared.log_target, log_target(url).to_string());
     }
 }

@@ -653,7 +653,7 @@ impl Prepared {
             Err(_) => "/".to_string(),
         }
         .into_bytes();
-        let log_target = log_target(&settings.url);
+        let log_target = log_target(&settings.url).to_string();
         Self {
             settings,
             target,
@@ -833,7 +833,7 @@ pub(crate) fn refusal_words(
 /// `scrubbed` scrubs a failure's text: the delivery loop's [`Prepared::report`] passes what it
 /// worked out once for its url and auth header.
 pub(crate) fn report_as(
-    target: &str,
+    target: &dyn std::fmt::Debug,
     scrubbed: impl FnOnce(&str) -> String,
     answered: Result<ExchangeResponse, ConnFailure>,
 ) {
