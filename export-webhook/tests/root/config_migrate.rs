@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use busbar_contract::yaml::ValueExt as _;
+
 #[test]
 fn current_export_declared_references_are_validated_without_inventing_migration_debt() {
     crate::dist_root_install::install();
@@ -59,11 +61,14 @@ export:
     let directory = super::FetchedDir::create_in(&std::env::temp_dir()).unwrap();
     let host = super::RootHost::for_document(config, &directory.0.join("config.yaml"));
     let out = migrate_config_with(config, &host).expect("the real linked export migrates");
-    let doc: serde_yaml::Value = serde_yaml::from_str(&out.yaml).expect("migrated YAML");
+    let doc: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&out.yaml).expect("migrated YAML");
     assert_eq!(
-        doc["export"]["delivery"]["settings"],
-        serde_yaml::from_str::<serde_yaml::Value>("{ url: 'https://collector.example/requests' }")
-            .unwrap(),
+        *doc.at("export").at("delivery").at("settings"),
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(
+            "{ url: 'https://collector.example/requests' }"
+        )
+        .unwrap(),
         "only the header the real plugin cannot send is removed: {}",
         out.yaml
     );
