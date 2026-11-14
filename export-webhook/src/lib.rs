@@ -53,7 +53,7 @@ mod wipe_probe;
 
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::task::Poll;
 
 use busbar_contract::abi::export::{
@@ -446,11 +446,9 @@ impl Webhook {
             Admission::Admitted(settings, generation) => Some((settings, generation)),
             Admission::Disabled => None,
             Admission::Unsettled(failure, settings) => {
-                // Precompute the scrubbed text and log target once for the whole batch instead of
-                // re-parsing the URL and re-running scrub for each line (the inputs are identical).
-                let header_value = settings.auth_header.as_ref().map(|h| h.value.as_str());
-                let target = log_target(&settings.url);
-                let error_kind = scrub(&failure.to_string(), &settings.url, header_value);
+                // The scrubbed text once for the whole batch (the inputs are identical per line).
+                let target = &settings.log_target;
+                let error_kind = settings.scrub(&failure.to_string());
                 let mut from = 0;
                 while let Some((_, next)) = next_line(batch, from) {
                     tracing::warn!(
@@ -470,7 +468,7 @@ impl Webhook {
     /// lines remain and the target or credentials changed, BUSBAR-7109 is raised once and the rest
     /// is dropped.
     fn cut_by_reload(&self, at: &mut Posting, rest: &[u8]) -> bool {
-        if at.bindings_pinned || next_line(rest, 0).is_none() || !self.reloaded_since(at) {
+        if at.bindings_pinned || !has_line(rest) || !self.reloaded_since(at) {
             return false;
         }
         let dropped = rest
@@ -479,7 +477,7 @@ impl Webhook {
             .count();
         tracing::warn!(
             diag = %RELOAD_CUT,
-            webhook_url = ?log_target(&at.settings.url),
+            webhook_url = ?at.settings.log_target,
             dropped,
             "request-log webhook settings were reloaded during a delivery; the batch's \
              remaining log lines were dropped"
@@ -503,16 +501,19 @@ enum Admission {
 fn next_line(batch: &[u8], from: usize) -> Option<(&[u8], usize)> {
     let mut start = from;
     while start < batch.len() {
-        let end = batch[start..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(batch.len(), |i| start + i);
+        let end = memchr::memchr(b'\n', &batch[start..]).map_or(batch.len(), |i| start + i);
         if end > start {
             return Some((&batch[start..end], end + 1));
         }
         start = end + 1;
     }
     None
+}
+
+/// Whether `rest` holds a line [`next_line`] would return: any byte that is not a line break. The
+/// first byte answers it for any batch but one with blank lines, without scanning a whole line.
+fn has_line(rest: &[u8]) -> bool {
+    rest.iter().any(|b| *b != b'\n')
 }
 
 /// The settings of one opened instance with the request every line of theirs is POSTed as, built
@@ -531,6 +532,11 @@ pub(crate) struct Prepared {
     /// before the plain field `at` (their count: last), sealed, so the SDK frames and wipes the
     /// value and a formatted request shows `<sealed>`.
     sealed: Vec<(usize, Vec<u8>, Cred)>,
+    /// The target as the lines name it ([`log_target`] of the url; it carries no credential).
+    log_target: String,
+    /// What a transport failure's text is scrubbed of ([`scrub`]'s cuts for the url and the auth
+    /// header), worked out at the first failure that needs it and wiped with the settings.
+    cuts: OnceLock<redact::Cuts>,
 }
 
 impl Drop for Prepared {
@@ -553,7 +559,7 @@ impl std::fmt::Debug for Prepared {
             .collect();
         let header = self.settings.auth_header.as_ref().map(|h| (&h.name, "***"));
         f.debug_struct("Prepared")
-            .field("url", &log_target(&self.settings.url))
+            .field("url", &self.log_target)
             .field("auth_header", &header)
             .field(
                 "max_inflight_deliveries",
@@ -613,12 +619,33 @@ impl Prepared {
             Err(_) => "/".to_string(),
         }
         .into_bytes();
+        let log_target = log_target(&settings.url);
         Self {
             settings,
             target,
             plain,
             sealed,
+            log_target,
+            cuts: OnceLock::new(),
         }
+    }
+
+    /// `text` scrubbed of this target's and auth header's credentials: exactly [`scrub`]'s text,
+    /// from the cuts worked out once ([`redact::Cuts`]).
+    fn scrub(&self, text: &str) -> String {
+        self.cuts
+            .get_or_init(|| {
+                redact::Cuts::new(
+                    &self.settings.url,
+                    self.settings.auth_header.as_ref().map(|h| h.value.as_str()),
+                )
+            })
+            .scrub(text)
+    }
+
+    /// What became of one line ([`report_as`]), in this target's words.
+    fn report(&self, answered: Result<ExchangeResponse, ConnFailure>) {
+        report_as(&self.log_target, |text| self.scrub(text), answered);
     }
 
     /// The request that POSTs `line` and the sealed fields it carries beside it
@@ -768,24 +795,26 @@ pub(crate) fn refusal_words(
 /// BUSBAR-7072 for a transport failure — each at WARN. The target is named as [`log_target`] names
 /// it: scheme, a masked userinfo marker, host and port, a path other than `/` shown as `/***` and
 /// a query as `?***` (the userinfo, path and query can each carry the webhook's secret); the host's
-/// failure text is scrubbed of the target's parts ([`scrub`]).
-pub(crate) fn report(
-    url: &str,
-    header_value: Option<&str>,
+/// failure text is scrubbed of the target's parts ([`scrub`]). `target` is the target so named and
+/// `scrubbed` scrubs a failure's text: the delivery loop's [`Prepared::report`] passes what it
+/// worked out once for its url and auth header.
+pub(crate) fn report_as(
+    target: &str,
+    scrubbed: impl FnOnce(&str) -> String,
     answered: Result<ExchangeResponse, ConnFailure>,
 ) {
     match answered {
         Ok(r) if (200..300).contains(&r.status) => {}
         Ok(r) => tracing::warn!(
             diag = %NON_2XX,
-            webhook_url = ?log_target(url),
+            webhook_url = ?target,
             status = %r.status,
             "request-log webhook delivery returned a non-2xx status; this log was dropped"
         ),
         Err(e) => tracing::warn!(
             diag = %TRANSPORT_ERROR,
-            webhook_url = ?log_target(url),
-            error_kind = %scrub(&e.to_string(), url, header_value),
+            webhook_url = ?target,
+            error_kind = %scrubbed(&e.to_string()),
             "request-log webhook delivery failed (transport error); this log was dropped"
         ),
     }
@@ -1072,11 +1101,7 @@ impl SafeSlot for Deliver {
                     }
                 }
             };
-            report(
-                &at.settings.url,
-                at.settings.auth_header.as_ref().map(|h| h.value.as_str()),
-                answered,
-            );
+            at.settings.report(answered);
             at.offset = next;
             if hook.cut_by_reload(&mut at, &batch[next.min(batch.len())..]) {
                 break;
