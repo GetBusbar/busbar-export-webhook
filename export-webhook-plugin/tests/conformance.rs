@@ -42,6 +42,39 @@ mod artifact;
 #[path = "support/calls.rs"]
 mod calls;
 
+/// Host-observed effects of the concrete export lifecycle, compared between the two doors.
+#[derive(Default)]
+struct Observed(std::sync::Mutex<Vec<String>>);
+impl Observed {
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+impl busbar_plugin_loader::dispatch::EnvelopeSink for Observed {
+    fn metric(&self, m: busbar_plugin_loader::dispatch::Metric<'_>) {
+        let labels: Vec<_> = m
+            .labels
+            .iter()
+            .map(|label| String::from_utf8_lossy(label))
+            .collect();
+        self.0.lock().unwrap().push(format!(
+            "metric {} {} {} {labels:?}",
+            m.family, m.kind, m.value
+        ));
+    }
+    fn diag(&self, d: busbar_plugin_loader::dispatch::Diagnostic<'_>) {
+        self.0.lock().unwrap().push(format!(
+            "diag {} {} {}",
+            String::from_utf8_lossy(d.name),
+            d.severity,
+            String::from_utf8_lossy(d.text)
+        ));
+    }
+    fn dropped(&self, why: busbar_plugin_loader::dispatch::Dropped) {
+        self.0.lock().unwrap().push(format!("dropped {why:?}"));
+    }
+}
+
 #[test]
 fn the_linked_and_freshly_built_dropped_webhook_obey_the_export_contract() {
     use busbar_contract::abi::sdk::door::{blank_in, blank_out};
@@ -65,7 +98,7 @@ fn the_linked_and_freshly_built_dropped_webhook_obey_the_export_contract() {
     for dropped in [false, true] {
         RECEIVED.lock().unwrap().clear();
         let d = calls::dispatcher();
-        let tape = Arc::new(calls::Observed::default());
+        let tape = Arc::new(Observed::default());
         let bind = busbar_plugin_loader::dispatch::Bind {
             sink: tape.clone(),
             conns: ConnTable::Host(

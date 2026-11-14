@@ -134,14 +134,6 @@ pub(crate) fn unparsed_target(url: &str) -> UnparsedTarget {
     target
 }
 
-/// An owned copy of one part of what `scrub` cuts: the SDK's `scrub` takes its parts as owned
-/// `String`s, which it wipes.
-fn owned(part: &str) -> String {
-    // TODO(cold): the SDK's scrub takes each part as an owned String it wipes; this copy runs only
-    // when a delivery failed and moves to the central `cold` module once it lands on dev.
-    part.to_owned()
-}
-
 /// `text` (a host's failure words, say) with every part of `url` that can carry a credential
 /// replaced by `***`: the URL itself (as written and masked, `mask_url`), its path, query, userinfo,
 /// each also percent-decoded; the decoding and the cut (as written and as serde quotes it, longest

@@ -188,7 +188,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let at = listener.local_addr().unwrap().to_string();
-        let c = connector::guarded_host(Arc::new(|_, _| {}), Some(anchors()));
+        let c = connector::host_judged(Arc::new(|_, _| {}), Some(anchors()), true);
         let mut n = 0;
         let mut open = |class, target: &str| {
             n += 1;

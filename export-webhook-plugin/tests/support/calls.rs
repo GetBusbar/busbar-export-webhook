@@ -36,12 +36,6 @@ pub fn bind(d: &Dispatcher, name: &str) -> Bind {
         conns: ConnTable::Probe,
     }
 }
-pub fn input<I: InFrame + busbar_contract::abi::sdk::door::AbiIn>() -> I {
-    blank_in()
-}
-pub fn output<O: OutFrame + busbar_contract::abi::sdk::door::AbiOut>() -> O {
-    blank_out()
-}
 pub fn called(c: &Called) -> String {
     format!(
         "{:?} lease={} {}",
@@ -104,56 +98,4 @@ pub fn refresh(p: &Plugin<Export>, settings: &[u8]) -> Called {
         lifecycle::slot::REFRESH,
         &mut Frame::new(i, blank_out::<OutHead>()),
     )
-}
-
-/// Concurrent delivery may still be crossing the binding gate. The dispatcher owns
-/// this lifecycle ticket and its settings until REFRESH is admitted and completes.
-pub fn refresh_resumed(p: &Plugin<Export>, d: &Dispatcher, settings: &[u8]) -> Called {
-    let bytes = Arc::new(settings.to_vec());
-    let mut i: RefreshIn = blank_in();
-    i.settings = json(&bytes);
-    i.generation = 2;
-    let deadline = busbar_plugin_loader::dispatch::now_ns().saturating_add(30_000_000_000);
-    on_ticket(
-        p,
-        d,
-        lifecycle::slot::REFRESH,
-        Frame::new(i, blank_out::<OutHead>()),
-        DeadlineClass::Call,
-        deadline,
-        bytes,
-    )
-}
-
-/// Host-observed effects of the concrete export lifecycle, compared between the two doors.
-#[derive(Default)]
-pub struct Observed(std::sync::Mutex<Vec<String>>);
-impl Observed {
-    pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-impl busbar_plugin_loader::dispatch::EnvelopeSink for Observed {
-    fn metric(&self, m: busbar_plugin_loader::dispatch::Metric<'_>) {
-        let labels: Vec<_> = m
-            .labels
-            .iter()
-            .map(|label| String::from_utf8_lossy(label))
-            .collect();
-        self.0.lock().unwrap().push(format!(
-            "metric {} {} {} {labels:?}",
-            m.family, m.kind, m.value
-        ));
-    }
-    fn diag(&self, d: busbar_plugin_loader::dispatch::Diagnostic<'_>) {
-        self.0.lock().unwrap().push(format!(
-            "diag {} {} {}",
-            String::from_utf8_lossy(d.name),
-            d.severity,
-            String::from_utf8_lossy(d.text)
-        ));
-    }
-    fn dropped(&self, why: busbar_plugin_loader::dispatch::Dropped) {
-        self.0.lock().unwrap().push(format!("dropped {why:?}"));
-    }
 }

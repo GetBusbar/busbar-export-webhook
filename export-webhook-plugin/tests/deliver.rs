@@ -26,13 +26,41 @@ mod artifact;
 #[path = "support/calls.rs"]
 mod calls;
 use artifact::cdylib_of;
-use calls::{bind, called, dispatcher, input, on_ticket, open_resumed, refresh, refresh_resumed};
+use calls::{bind, called, dispatcher, json, on_ticket, open_resumed, refresh};
 #[path = "support/connector.rs"]
 mod connector;
 #[path = "support/receiver.rs"]
 mod receiver;
 use connector::host;
 use receiver::{anchors, far_end_on};
+
+fn input<I: busbar_plugin_loader::dispatch::InFrame + busbar_contract::abi::sdk::door::AbiIn>() -> I
+{
+    busbar_contract::abi::sdk::door::blank_in()
+}
+fn output<O: busbar_plugin_loader::dispatch::OutFrame + busbar_contract::abi::sdk::door::AbiOut>(
+) -> O {
+    busbar_contract::abi::sdk::door::blank_out()
+}
+
+/// Concurrent delivery may still be crossing the binding gate. The dispatcher owns
+/// this lifecycle ticket and its settings until REFRESH is admitted and completes.
+fn refresh_resumed(p: &Plugin<Export>, d: &Dispatcher, settings: &[u8]) -> Called {
+    let bytes = Arc::new(settings.to_vec());
+    let mut i: busbar_contract::abi::mechanism::lifecycle::RefreshIn = input();
+    i.settings = json(&bytes);
+    i.generation = 2;
+    let deadline = busbar_plugin_loader::dispatch::now_ns().saturating_add(30_000_000_000);
+    on_ticket(
+        p,
+        d,
+        busbar_contract::abi::mechanism::lifecycle::slot::REFRESH,
+        Frame::new(i, output::<OutHead>()),
+        DeadlineClass::Call,
+        deadline,
+        bytes,
+    )
+}
 
 struct Targets {
     first: String,
@@ -263,9 +291,14 @@ fn deliver_ticketless(p: &Plugin<Export>, batch: &str) -> String {
 }
 
 /// The `deliver` frame for `batch`, and the memory it lends the op.
-fn deliver_frame(batch: &str) -> (Frame<DeliverIn, OutHead>, Arc<Vec<u8>>) {
-    let batch: Arc<Vec<u8>> = Arc::new(batch.as_bytes().to_vec());
-    let mut f: Frame<DeliverIn, OutHead> = Frame::new(input(), calls::output());
+fn deliver_frame(
+    batch: &str,
+) -> (
+    Frame<DeliverIn, OutHead>,
+    busbar_plugin_loader::dispatch::Lent,
+) {
+    let batch = Arc::new(batch.as_bytes().to_vec());
+    let mut f: Frame<DeliverIn, OutHead> = Frame::new(input(), output());
     f.input.op_id = [1; 16];
     f.input.stream = export::ExportStream::Logs as u8;
     f.input.batch = Blob {
@@ -274,7 +307,8 @@ fn deliver_frame(batch: &str) -> (Frame<DeliverIn, OutHead>, Arc<Vec<u8>>) {
         fmt: BLOB_JSONL,
         flags: 0,
     };
-    (f, batch)
+    let lent: busbar_plugin_loader::dispatch::Lent = batch;
+    (f, lent)
 }
 
 /// The requests the far end read since the last call.

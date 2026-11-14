@@ -45,13 +45,7 @@ pub fn host(
 ) -> Arc<dyn busbar_contract::conn::DeclaredConns> {
     host_judged(wake, anchors, false)
 }
-pub fn guarded_host(
-    wake: busbar_contract::conn::ConnWake,
-    anchors: Option<&str>,
-) -> Arc<dyn busbar_contract::conn::DeclaredConns> {
-    host_judged(wake, anchors, true)
-}
-fn host_judged(
+pub fn host_judged(
     wake: busbar_contract::conn::ConnWake,
     anchors: Option<&str>,
     guarded: bool,
