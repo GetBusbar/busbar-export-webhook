@@ -61,29 +61,35 @@ pub fn scrub(text: &str, url: &str, header_value: Option<&str>) -> String {
     let mut parts = Zeroizing::new(vec![url.to_string(), crate::mask_url(url)]);
     if let Ok(u) = crate::parsed_url(url) {
         if !matches!(u.path(), "" | "/") {
-            parts.push(u.path().to_string());
+            busbar_contract::secure::push(&mut parts, u.path().to_string());
         }
         if let Some(q) = u.query().filter(|q| !q.is_empty()) {
-            parts.push(q.to_string());
+            busbar_contract::secure::push(&mut parts, q.to_string());
         }
         if let Some(p) = u.password().filter(|p| !p.is_empty()) {
-            parts.push(p.to_string());
+            busbar_contract::secure::push(&mut parts, p.to_string());
         }
         if !u.username().is_empty() {
-            parts.push(u.username().to_string());
+            busbar_contract::secure::push(&mut parts, u.username().to_string());
         }
     }
     if let Some(basic) = crate::basic_authorization(url) {
-        parts.extend(basic.strip_prefix("Basic ").map(str::to_owned));
-        parts.push(basic);
+        if let Some(part) = basic.strip_prefix("Basic ").map(str::to_owned) {
+            busbar_contract::secure::push(&mut parts, part);
+        }
+        busbar_contract::secure::push(&mut parts, basic);
     }
-    parts.extend(header_value.filter(|v| !v.is_empty()).map(str::to_owned));
+    if let Some(part) = header_value.filter(|v| !v.is_empty()).map(str::to_owned) {
+        busbar_contract::secure::push(&mut parts, part);
+    }
     if let Some(value) = header_value {
         let value = value.trim_ascii_start();
         if let Some((scheme, credential)) = value.split_once(|c: char| c.is_ascii_whitespace()) {
             if scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic") {
                 let credential = credential.trim_ascii();
-                parts.extend((!credential.is_empty()).then(|| credential.to_owned()));
+                if let Some(part) = (!credential.is_empty()).then(|| credential.to_owned()) {
+                    busbar_contract::secure::push(&mut parts, part);
+                }
             }
         }
     }
