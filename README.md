@@ -28,7 +28,7 @@ Configured under the `request-log-webhook` module name (`export.<name>.module: r
 
 | key | default | meaning |
 |---|---|---|
-| `url` | required | The webhook target. `https://` only; refused by the host when it names a loopback, link-local, private, CGNAT or cloud-metadata host. May be a secret reference (`{env:}`, `{file:}`, `{module:}`) when it carries a credential. |
+| `url` | required | The webhook target. `https://` only; a loopback, link-local, private, CGNAT or unique-local host is refused by busbar's one destination guard unless `advanced.allow_destinations` names it, and a cloud-metadata host always. May be a secret reference (`{env:}`, `{file:}`, `{module:}`) when it carries a credential. |
 | `auth_header` | none | `{ name, value }`: one header sent on every delivery. Prefer a secret reference (`{env:}`, `{file:}`, `{module:}`) for `value`; the export host also preserves existing literal header values. |
 | `max_inflight_deliveries` | 64 | Concurrent deliveries for this instance; each instance must be at least 1 and must not exceed `usize::MAX >> 3`. |
 | `delivery_timeout_secs` | 2 | Per-delivery deadline in seconds, from 1 up to 30 years (946080000). |
@@ -76,3 +76,5 @@ cargo test --workspace --locked
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+Private destinations are governed by busbar's one destination guard, not by this plugin: the plugin never dials on its own, and one setting, `advanced.block_private_addresses` with `advanced.allow_destinations`, governs every outbound connection busbar and its plugins make. A webhook receiver on a private network is reached by listing its host there. A cloud-metadata address is refused whatever is listed. See busbar's [configuration reference](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md#advanced).
