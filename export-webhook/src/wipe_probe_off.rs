@@ -12,3 +12,7 @@ pub(super) fn watch(_: &'static str, _: &[u8]) {}
 /// Registers nothing: only the test build observes a JSON tree's strings and keys.
 #[inline]
 pub(super) fn watch_value(_: &'static str, _: &serde_json::Value) {}
+
+/// Counts nothing: only the test build counts the bytes the delivery line walk inspects.
+#[inline]
+pub(super) fn scanned(_: usize) {}
