@@ -828,10 +828,9 @@ fn the_settings_schema_marks_no_nested_secret() {
     let schema: serde_json::Value = serde_json::from_str(include_str!("../settings.schema.json"))
         .expect("the settings schema is JSON");
     let props = schema["properties"].as_object().expect("root properties");
-    let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
-    keys.sort();
+    let keys: std::collections::BTreeSet<&str> = props.keys().map(String::as_str).collect();
     assert_eq!(
-        keys,
+        keys.into_iter().collect::<Vec<_>>(),
         [
             "auth_header",
             "delivery_timeout_secs",
