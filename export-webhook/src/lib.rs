@@ -156,8 +156,8 @@ mod config;
     )
 )]
 mod owners;
-// Not request-path marked: `redact::owned` copies failure text the SDK scrub takes as owned
-// Strings (TODO(cold): mark it again once the central `cold` module is on dev).
+// Not request-path marked: the SDK scrub takes its parts as owned Strings, copied only on a failed
+// delivery (TODO(cold): mark it again once the central `cold` module is on dev).
 mod redact;
 
 fn parsed_url(text: &str) -> Result<owners::ParsedUrl, url::ParseError> {
@@ -536,6 +536,7 @@ fn next_line(batch: &[u8], from: usize) -> Option<(&[u8], usize)> {
     let mut start = from;
     while start < batch.len() {
         let end = memchr::memchr(b'\n', &batch[start..]).map_or(batch.len(), |i| start + i);
+        wipe_probe::scanned((end + 1).min(batch.len()) - start);
         if end > start {
             return Some((&batch[start..end], end + 1));
         }
