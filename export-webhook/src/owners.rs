@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::ops::Deref;
-use zeroize::Zeroize;
 
 /// The URL parser owns a serialization separate from the operator's setting. Consume it through
 /// [`Deref`]: when it drops, that serialization is taken out and wiped, so no parsed copy of a
@@ -24,7 +23,7 @@ impl Deref for ParsedUrl {
 impl Drop for ParsedUrl {
     fn drop(&mut self) {
         if let Some(url) = self.0.take() {
-            Zeroize::zeroize(&mut String::from(url));
+            crate::config::wipe_url(url);
         }
     }
 }

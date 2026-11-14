@@ -55,7 +55,11 @@ fn the_scrub_from_the_cuts_worked_out_once_is_the_scrub() {
     let mut rng = Lcg(42);
     for (url, header) in TARGETS {
         let cuts = Cuts::new(url, *header);
-        let mut pieces: Vec<String> = Cuts::new(url, *header).0.to_vec();
+        let mut pieces: Vec<String> = Cuts::new(url, *header)
+            .0
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .collect();
         pieces.extend(
             [
                 "*", "**", "***", "\"", "\\", " ", "error: ", "Basic ", "@", "%", "\u{e9}", "",

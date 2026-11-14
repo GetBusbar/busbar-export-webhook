@@ -29,7 +29,7 @@ memchr = { workspace = true }
 # value, the ambiguous-url refusal and the masked target its own lines name.
 url = { workspace = true }
 # The credential bytes the instance holds (the auth header's value, the request's `authorization`)
-# are wiped when dropped (`Zeroizing`); busbar's own workspace row, no new crate in the lock.
+# are wiped when dropped (`Zeroize`, beside busbar_contract::secure custody); busbar's own workspace row, no new crate in the lock.
 zeroize = { workspace = true }
 # The sink's operator log lines, with the catalogue's `diag` banner field; the door's call capture
 # carries them to the instance's plugin log (THE DESIGN §11.2).
