@@ -14,9 +14,6 @@ publish = false
 # the same door as `busbar_plugin_door`. One source, both doors (THE DESIGN §11.4).
 crate-type = ["rlib"]
 
-[lints]
-workspace = true
-
 [dependencies]
 # The ONE busbar crate a plugin names (#40: contract only; DECISIONS #84 merged the plugin SDK into it
 # as `busbar_contract::abi::sdk`, so a plugin's busbar closure is exactly busbar-contract). Pinned by

@@ -23,9 +23,6 @@ crate-type = ["cdylib", "rlib"]
 # below with it on so the cdylib the conformance test opens carries the door.
 dropped-in = []
 
-[lints]
-workspace = true
-
 [dependencies]
 # THE LOGIC, same repo: its `door` is the door this image exports.
 busbar-export-webhook = { path = "../export-webhook" }
