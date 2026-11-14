@@ -169,9 +169,9 @@ impl std::fmt::Debug for ExportAuthHeader {
 }
 
 /// The default in-flight bound per instance.
-pub const DEFAULT_MAX_INFLIGHT: usize = 64;
+pub(crate) const DEFAULT_MAX_INFLIGHT: usize = 64;
 /// The default per-delivery deadline (seconds).
-pub const DEFAULT_TIMEOUT_SECS: u64 = 2;
+pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 2;
 
 fn default_max_inflight() -> usize {
     DEFAULT_MAX_INFLIGHT
