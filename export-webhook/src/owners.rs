@@ -24,8 +24,7 @@ impl Deref for ParsedUrl {
 impl Drop for ParsedUrl {
     fn drop(&mut self) {
         if let Some(url) = self.0.take() {
-            let mut text = String::from(url);
-            text.zeroize();
+            Zeroize::zeroize(&mut String::from(url));
         }
     }
 }

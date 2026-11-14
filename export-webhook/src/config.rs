@@ -180,3 +180,50 @@ fn default_max_inflight() -> usize {
 fn default_timeout_secs() -> u64 {
     DEFAULT_TIMEOUT_SECS
 }
+
+/// Every credential-bearing scalar the settings JSON holds: every string, number (as serde names
+/// it) and map key under `auth_header` except the header's `name`, or the whole of settings that
+/// are not a section. These are what serde may quote back in a shape refusal.
+pub(crate) fn settings_credentials(settings: &serde_json::Value) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Number(n) => {
+                let ryu = n.to_string();
+                // serde's error messages format floats with std's Display (`12345678901234568000000`)
+                // rather than ryu's (`1.2345678901234568e22`), so collect both representations when
+                // they differ, ensuring the scrub covers the text serde would produce.
+                if let Some(f) = n.as_f64() {
+                    let display = format!("{f}");
+                    if display != ryu {
+                        out.push(display);
+                    }
+                }
+                out.push(ryu);
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(o) => {
+                for (k, v) in o {
+                    if k == "name" && v.is_string() {
+                        continue;
+                    }
+                    if k != "name" && k != "value" {
+                        out.push(k.clone());
+                    }
+                    walk(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if !settings.is_object() {
+        walk(settings, &mut out);
+    } else if let Some(h) = settings.get("auth_header") {
+        walk(h, &mut out);
+    }
+    for credential in &out {
+        crate::wipe_probe::watch("settings credential copy", credential.as_bytes());
+    }
+    out
+}
