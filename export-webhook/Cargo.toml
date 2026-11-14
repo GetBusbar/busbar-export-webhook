@@ -36,7 +36,6 @@ zeroize = { workspace = true }
 tracing = { workspace = true }
 # The batch is split into lines with a vectorised newline search (the same crate the contract
 # already links).
-memchr = { workspace = true }
 
 [dev-dependencies]
 jsonschema = { workspace = true }
