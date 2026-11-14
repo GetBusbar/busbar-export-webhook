@@ -1050,6 +1050,7 @@ fn an_ambiguous_url_is_refused_without_its_credential() {
 
 #[test]
 fn serve_is_refused_saying_why_through_the_door() {
+    let _turn = crate::wipe_probe::exclusive();
     use busbar_contract::abi::export::{ServeIn, ServeOut};
     use busbar_contract::abi::mechanism::call::{InHead, OutHead, Outcome};
     use busbar_contract::abi::mechanism::lifecycle::slot;
