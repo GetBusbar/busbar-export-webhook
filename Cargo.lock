@@ -322,6 +322,7 @@ dependencies = [
  "busbar-contract",
  "busbar-plugin-loader",
  "jsonschema",
+ "memchr",
  "serde",
  "serde_json",
  "tracing",
