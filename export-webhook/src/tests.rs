@@ -998,17 +998,20 @@ fn a_failed_delivery_never_logs_the_percent_decoded_credential_or_path() {
 /// The log target keeps scheme, host and port; everything that can carry a secret is `***`.
 #[test]
 fn the_log_target_names_only_scheme_host_and_port() {
-    assert_eq!(log_target("https://a.example/"), "https://a.example");
     assert_eq!(
-        log_target("https://a.example:8443"),
+        log_target("https://a.example/").to_string(),
+        "https://a.example"
+    );
+    assert_eq!(
+        log_target("https://a.example:8443").to_string(),
         "https://a.example:8443"
     );
     assert_eq!(
-        log_target("https://u:p@a.example/s/T/B/X?k=v#f"),
+        log_target("https://u:p@a.example/s/T/B/X?k=v#f").to_string(),
         "https://***@a.example/***?***"
     );
-    assert_eq!(log_target("https://u:p@/x"), "https:***");
-    assert_eq!(log_target("not a url"), "***");
+    assert_eq!(log_target("https://u:p@/x").to_string(), "https:***");
+    assert_eq!(log_target("not a url").to_string(), "***");
 }
 
 #[test]
@@ -1840,7 +1843,10 @@ fn a_slashless_or_unparsed_url_never_echoes_a_credential() {
             &["SECRET", "bad host"][..],
         ),
     ] {
-        let mut lines = vec![refusal_words(url, None, &refused), log_target(url)];
+        let mut lines = vec![
+            refusal_words(url, None, &refused),
+            log_target(url).to_string(),
+        ];
         let settings = json!({ "url": url }).to_string();
         let verdict = Webhook::validate(settings.as_bytes());
         if let Err(r) = &verdict {
@@ -1924,7 +1930,7 @@ fn an_ambiguous_echo_shows_only_an_http_or_https_scheme() {
             !refusal.contains("admin") && !refusal.contains("ftp"),
             "{refusal}"
         );
-        assert_eq!(log_target(url), "***", "{url}");
+        assert_eq!(log_target(url).to_string(), "***", "{url}");
     }
     assert!(ambiguous_url("HTTP:tok/en@host/x")
         .expect("ambiguous")

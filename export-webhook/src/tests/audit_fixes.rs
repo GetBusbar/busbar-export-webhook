@@ -64,8 +64,8 @@ fn settings_that_are_not_a_section_are_refused_without_quoting_them() {
 /// a credential pasted where the url belongs, as it may be in text that does not parse.
 #[test]
 fn a_hostless_url_shows_no_word_before_its_colon() {
-    assert_eq!(log_target("AKIAEXAMPLE:secretpart"), "***");
-    assert_eq!(log_target("sk_live_ab12:cd34"), "***");
+    assert_eq!(log_target("AKIAEXAMPLE:secretpart").to_string(), "***");
+    assert_eq!(log_target("sk_live_ab12:cd34").to_string(), "***");
     assert_eq!(
         refusal_words(
             "sk_live_ab12:cd34",
