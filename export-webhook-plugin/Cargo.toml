@@ -41,9 +41,8 @@ tokio = { workspace = true, features = ["rt", "net", "time"] }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 rcgen = { workspace = true, features = ["pem"] }
-# The real host connector serves these pinned transport doors in integration tests.
-busbar-transport-tcp = { workspace = true }
-busbar-transport-http = { workspace = true }
+# The suite's own test-only HTTP framer door reads its dial targets as URIs.
+http = { workspace = true }
 # The declared-secrets test reads the settings the kernel resolves.
 serde_json = { workspace = true }
 busbar-contract = { workspace = true, features = ["test-seal"] }

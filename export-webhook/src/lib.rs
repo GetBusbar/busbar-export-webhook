@@ -37,13 +37,11 @@
 //! No `unsafe`: `check`'s instance list is read through the SDK's safe lend (`instances()`).
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
-#![deny(unsafe_code)]
 
 #[cfg(test)]
 #[path = "tests/ownership_tests.rs"]
 mod ownership_tests;
 #[cfg(test)]
-#[allow(unsafe_code)]
 #[path = "tests/wipe_probe.rs"]
 mod wipe_probe;
 // The shipped build's wipe-probe hooks, which observe nothing (the test build's are its observer).
