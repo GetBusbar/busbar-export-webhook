@@ -46,6 +46,8 @@ http = { workspace = true }
 # The declared-secrets test reads the settings the kernel resolves.
 serde_json = { workspace = true }
 busbar-contract = { workspace = true, features = ["test-seal"] }
+# The plugin test facade (SDK-SAFE-TEST-HOST): R131's scan (`tests/abi_scan.rs`) and the safe test host.
+busbar-plugin-test = { workspace = true }
 
 [package.metadata.busbar.test-artifacts]
 cdylib = ["BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB"]
