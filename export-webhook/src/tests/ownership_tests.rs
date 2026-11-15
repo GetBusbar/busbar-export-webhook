@@ -1,26 +1,27 @@
 use super::*;
-use crate::wipe_probe::{watch, Probe};
+use crate::wipe_probe::{probe, watch};
 
 #[test]
 fn prepared_settings_and_parse_copies_are_wiped_after_use() {
-    let probe = Probe::start();
-    let settings = parse(br#"{"url":"https://operator:password-canary@receiver.example/private-canary?key=query-canary","auth_header":{"name":"authorization","value":"Bearer header-canary"}}"#).unwrap();
-    watch("settings url", settings.url.as_bytes());
-    let prepared = Prepared::new(settings);
-    watch("request target", &prepared.target);
-    assert!(!prepared.sealed.is_empty());
-    let text = scrub(
-        "header-canary password-canary",
-        &prepared.settings.url,
-        prepared
-            .settings
-            .auth_header
-            .as_ref()
-            .map(|h| h.value.as_str()),
-    );
-    assert!(!text.contains("password-canary"));
-    drop(prepared);
-    probe.finish().assert_wiped_on_linux(&[
+    probe(|| {
+        let settings = parse(br#"{"url":"https://operator:password-canary@receiver.example/private-canary?key=query-canary","auth_header":{"name":"authorization","value":"Bearer header-canary"}}"#).unwrap();
+        watch("settings url", settings.url.as_bytes());
+        let prepared = Prepared::new(settings);
+        watch("request target", &prepared.target);
+        assert!(!prepared.sealed.is_empty());
+        let text = scrub(
+            "header-canary password-canary",
+            &prepared.settings.url,
+            prepared
+                .settings
+                .auth_header
+                .as_ref()
+                .map(|h| h.value.as_str()),
+        );
+        assert!(!text.contains("password-canary"));
+        drop(prepared);
+    })
+    .assert_wiped(&[
         "decoded settings url",
         "settings JSON",
         "request target",
@@ -33,26 +34,25 @@ fn prepared_settings_and_parse_copies_are_wiped_after_use() {
 
 #[test]
 fn a_partly_deserialized_url_is_wiped_when_a_later_field_is_refused() {
-    let probe = Probe::start();
-    let result =
-        parse(br#"{"url":"https://operator:refused-canary@receiver.example/","zz_unknown":true}"#);
-    assert!(result.is_err());
-    drop(result);
-    probe
-        .finish()
-        .assert_wiped_on_linux(&["decoded settings url"]);
+    probe(|| {
+        let result = parse(
+            br#"{"url":"https://operator:refused-canary@receiver.example/","zz_unknown":true}"#,
+        );
+        assert!(result.is_err());
+        drop(result);
+    })
+    .assert_wiped(&["decoded settings url"]);
 }
 
 #[test]
 fn a_settings_refusal_wipes_its_redaction_copies() {
-    let probe = Probe::start();
-    let refusal =
-        parse(br#"{"url":"https://receiver.example/","auth_header":"Bearer refused-canary"}"#)
-            .unwrap_err();
-    assert!(!format!("{refusal:?}").contains("refused-canary"));
-    probe
-        .finish()
-        .assert_wiped_on_linux(&["settings credential copy", "settings JSON"]);
+    probe(|| {
+        let refusal =
+            parse(br#"{"url":"https://receiver.example/","auth_header":"Bearer refused-canary"}"#)
+                .unwrap_err();
+        assert!(!format!("{refusal:?}").contains("refused-canary"));
+    })
+    .assert_wiped(&["settings credential copy", "settings JSON"]);
 }
 
 #[test]
@@ -62,11 +62,10 @@ fn migration_probes_wipe_owned_settings_on_success_and_refusal() {
         serde_json::json!({"url":"https://receiver.example/private-probe","auth_header":{"name":"Bad Name","value":{"env":"HEADER_REFERENCE"}}}),
         serde_json::json!({"url":"https://receiver.example/private-probe","auth_header":{"name":"Authorization","value":"Bearer probe-canary"},"zz_unknown":"refusal-canary"}),
     ] {
-        let probe = Probe::start();
-        let _ = auth_header_unbuildable(&settings);
-        probe
-            .finish()
-            .assert_wiped_on_linux(&["migration probe JSON"]);
+        probe(|| {
+            let _ = auth_header_unbuildable(&settings);
+        })
+        .assert_wiped(&["migration probe JSON"]);
     }
 }
 
@@ -77,16 +76,16 @@ fn migration_wipes_the_removed_header_without_changing_the_remaining_section() {
         "auth_header":{"name":"Bad Name","value":"Bearer removed-canary"},
         "delivery_timeout_secs":7,
     });
-    let probe = Probe::start();
-    let migrated = Migration::migrate(settings, "1.5.5");
-    assert_eq!(
-        crate::tests::settings_of(&migrated),
-        serde_json::json!({"url":"https://receiver.example/private-kept","delivery_timeout_secs":7})
-    );
-    assert_eq!(migrated.report, vec![REMOVED_AUTH_HEADER.to_string()]);
-    probe
-        .finish()
-        .assert_wiped_on_linux(&["removed migration header", "migration probe JSON"]);
+    // Each run of the probe migrates its own copy of the section.
+    probe(|| {
+        let migrated = Migration::migrate(settings.clone(), "1.5.5");
+        assert_eq!(
+            crate::tests::settings_of(&migrated),
+            serde_json::json!({"url":"https://receiver.example/private-kept","delivery_timeout_secs":7})
+        );
+        assert_eq!(migrated.report, vec![REMOVED_AUTH_HEADER.to_string()]);
+    })
+    .assert_wiped(&["removed migration header", "migration probe JSON"]);
 }
 
 #[test]

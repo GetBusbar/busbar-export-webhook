@@ -31,6 +31,11 @@ license = "Apache-2.0"
 publish = false
 repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
+# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. None is: `dropped-in`
+# (the plugin package's) only turns the cdylib's door symbol on.
+[workspace.metadata.busbar]
+test-only-features = []
+
 # The ONE fleet clippy allowance (coordinator ruling (a), 2026-10-19): every plugin-built ABI literal
 # spreads `..Type::ZERO` (the zero-spread guard, busbar #1207), which a literal naming every field
 # today trips as needless_update. Members take it with `[lints] workspace = true`.
