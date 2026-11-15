@@ -52,11 +52,9 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "8f1975982793028be815b593614af25b70a030e4" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "8f1975982793028be815b593614af25b70a030e4" }
-"busbar-core-connector" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "d4639210cb2f596cdad763617a90b6ee373145f0" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "ae6ea896d098b6ba15135ff76c86010abfc5d21d" }
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "fabb2a3fd8dafb9cddca065d34612970015e3a85" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "fabb2a3fd8dafb9cddca065d34612970015e3a85" }
+"busbar-core-connector" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -134,7 +132,7 @@ url = "2"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
 webpki-roots = "1"
 zeroize = "1"
-"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
+"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
 "metrics-exporter-prometheus" = { "default-features" = false, "version" = "0.18.3" }
 "serde_yaml" = { "package" = "serde_yaml_ng", "version" = "0.10" }
 "tikv-jemalloc-ctl" = "0.6"
@@ -161,5 +159,5 @@ ulid = "1"
 # Core's YAML forks (busbar Cargo.toml [patch.crates-io]): busbar-contract's yaml facade sets their
 # serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
 [patch.crates-io]
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "61b12ca45482dbecb3b8461ead62ae05d3777493" }
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "8c5ec50275a0056501615a039ca1a8e6be103da3" }
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "a94d2da01a448d348b5d14945e29192e511b8452" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "d31e9292a0be49de7d3a85ee07555bb9d0afce20" }

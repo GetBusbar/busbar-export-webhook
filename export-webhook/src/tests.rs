@@ -10,7 +10,6 @@ mod settings_resolution;
 
 use super::*;
 #[path = "tests/admission_host.rs"]
-#[allow(unsafe_code)]
 pub(super) mod admission_host;
 use admission_host::AdmissionHost;
 #[path = "tests/audit_fixes.rs"]
@@ -1331,21 +1330,27 @@ fn a_section_1_6_0_does_not_refuse_for_its_header_is_unchanged() {
 }
 
 /// NO DECLARED CODE IS ONE THE CORE'S CATALOGUE HOLDS: the core at `.busbar-ref` (`BUSBAR_CHECKOUT`,
-/// which plugin CI exports) is read for every `code = N` row.
+/// which plugin CI exports) is read for every `NAME = N, Class, ...` row of its own `diagnostics!`
+/// table. (`docs/diagnostics.json` is the host page: core's codes plus every linked plugin's declared
+/// codes, this exporter's included, so it cannot tell a collision from this plugin's own entry.)
 #[test]
 fn no_declared_code_is_one_the_core_catalogue_holds() {
     let busbar = std::env::var_os("BUSBAR_CHECKOUT").expect(
         "BUSBAR_CHECKOUT is unset: the core catalogue is busbar's at .busbar-ref (plugin-ci exports it)",
     );
-    let path =
-        std::path::PathBuf::from(busbar).join("crates/busbar-kernel/src/diagnostics/catalog.toml");
+    let path = std::path::PathBuf::from(busbar).join("crates/busbar-kernel/src/diagnostics/mod.rs");
     let catalog = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("the core catalogue at {}: {e}", path.display()));
     let held: std::collections::BTreeSet<u64> = catalog
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("code"))
-        .filter_map(|rest| rest.trim().strip_prefix('='))
-        .filter_map(|n| n.trim().parse().ok())
+        .filter_map(|l| {
+            let (name, rest) = l.trim().split_once(" = ")?;
+            let (n, _) = rest.split_once(',')?;
+            name.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                .then(|| n.trim().parse().ok())
+                .flatten()
+        })
         .collect();
     assert!(
         !held.is_empty(),
