@@ -16,6 +16,9 @@ use admission_host::AdmissionHost;
 mod audit_fixes;
 #[path = "tests/delivery_equivalence.rs"]
 mod delivery_equivalence;
+// Not yet on the safe test host (its CHECK `in` needs a reviewed row); see the file.
+#[path = "tests/check_slot_raw.rs"]
+mod check_slot_raw;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -703,97 +706,6 @@ fn ready_reads_the_hosts_refusal_and_names_the_current_setting() {
     );
 }
 
-/// THE CHECK SLOT THROUGH THE DOOR: the phase maps to its check, its findings are leased as JSON,
-/// and an unknown phase is refused.
-#[test]
-fn the_check_slot_maps_its_phase_and_leases_the_findings() {
-    let probe = crate::wipe_probe::Probe::start();
-    use busbar_contract::abi::export::{
-        CheckIn, CheckInstance, CheckOut, CHECK_PHASE_INSTANCES, CHECK_PHASE_LIMITS,
-    };
-    use busbar_contract::abi::mechanism::call::{AbiStr, Blob, Outcome};
-    use busbar_contract::abi::mechanism::lifecycle::slot;
-    use busbar_contract::abi::sdk::door::{blank_in, blank_out};
-    use busbar_plugin_loader::dispatch::Frame;
-    let open_settings = br#"{"url":"https://a.example/x"}"#;
-    let check_settings = br#"{"url":"https://a.example/x","delivery_timeout_secs":0}"#;
-    let (_dispatcher, plugin) = loaded_for_test(open_settings);
-    let rows = [CheckInstance {
-        name: AbiStr::of("w"),
-        settings: Blob::json(check_settings),
-    }];
-    let check = |phase| {
-        let mut input: CheckIn = blank_in();
-        input.phase = phase;
-        input.instances = rows.as_ptr();
-        input.instances_len = rows.len();
-        let mut frame = Frame::new(input, blank_out::<CheckOut>());
-        let called = plugin.call(busbar_contract::abi::export::slot::CHECK, &mut frame);
-        let findings_len = frame.out.findings.len;
-        if called.lease != 0 {
-            let mut release: busbar_contract::abi::mechanism::lifecycle::ReleaseIn = blank_in();
-            release.lease = called.lease;
-            assert_eq!(
-                plugin
-                    .call(
-                        slot::RELEASE,
-                        &mut Frame::new(
-                            release,
-                            blank_out::<busbar_contract::abi::mechanism::call::OutHead>()
-                        )
-                    )
-                    .outcome,
-                Outcome::Ready
-            );
-        }
-        (called, findings_len)
-    };
-    let expected = self::check(
-        CheckPhase::Instances,
-        &[(
-            "w".to_string(),
-            serde_json::from_slice(check_settings).unwrap(),
-        )],
-    );
-    assert!(!expected.is_empty(), "a 0-second deadline is a finding");
-    let (found, findings_len) = check(CHECK_PHASE_INSTANCES);
-    assert_eq!(found.outcome, Outcome::Ready);
-    assert_ne!(findings_len, 0, "the findings are leased");
-    // The leased findings, read back through the loader's own check path (a JSON array).
-    let lines = busbar_plugin_loader::export_door::check(
-        &plugin,
-        CHECK_PHASE_INSTANCES,
-        &[(
-            "w".to_string(),
-            busbar_contract::secure::SecureVec::from(&check_settings[..]),
-        )],
-    )
-    .expect("a JSON array");
-    assert_eq!(lines, expected);
-    let (limits, findings_len) = check(CHECK_PHASE_LIMITS);
-    assert_eq!(limits.outcome, Outcome::Ready);
-    assert_eq!(findings_len, 0);
-    let (unknown, _) = check(7);
-    assert_eq!(unknown.outcome, Outcome::Refused);
-    assert_eq!(
-        unknown.error.as_deref(),
-        Some(crate::UNKNOWN_PHASE.as_bytes())
-    );
-    let closed = plugin.call(
-        slot::CLOSE,
-        &mut Frame::new(
-            blank_in::<busbar_contract::abi::mechanism::call::InHead>(),
-            blank_out::<busbar_contract::abi::mechanism::call::OutHead>(),
-        ),
-    );
-    assert_eq!(closed.outcome, Outcome::Ready);
-    drop(plugin);
-    drop(_dispatcher);
-    probe
-        .finish()
-        .assert_wiped_on_linux(&["check settings JSON"]);
-}
-
 #[test]
 fn an_auth_header_1_5_5_could_not_build_is_left_out_and_the_line_still_sent() {
     let json = ("content-type", "application/json");
@@ -1064,26 +976,38 @@ fn an_ambiguous_url_is_refused_without_its_credential() {
 #[test]
 fn serve_is_refused_saying_why_through_the_door() {
     let _turn = crate::wipe_probe::exclusive();
-    use busbar_contract::abi::export::{ServeIn, ServeOut};
-    use busbar_contract::abi::mechanism::call::{InHead, OutHead, Outcome};
-    use busbar_contract::abi::mechanism::lifecycle::slot;
-    use busbar_contract::abi::sdk::door::{blank_in, blank_out};
-    use busbar_plugin_loader::dispatch::Frame;
-    let (_dispatcher, plugin) = loaded_for_test(br#"{"url":"https://a.example/x"}"#);
-    let c = plugin.call(
-        busbar_contract::abi::export::slot::SERVE,
-        &mut Frame::new(blank_in::<ServeIn>(), blank_out::<ServeOut>()),
+    use busbar_contract::abi::export::ServeIn;
+    use busbar_contract::abi::mechanism::call::Outcome;
+    use busbar_plugin_test::{Called, Export, Host, Image, Loans};
+    let host = Host::new(busbar_contract::services::test_caller_binding());
+    let mut plugin = host
+        .open(
+            Image::<Export>::linked(crate::door),
+            "unit-door",
+            br#"{"url":"https://a.example/x"}"#,
+        )
+        .expect("load webhook");
+    match plugin.call::<{ busbar_contract::abi::export::slot::SERVE }>(Loans::<ServeIn>::new()) {
+        Called::Ready(c) => {
+            assert_eq!(c.outcome(), Outcome::Refused);
+            assert_eq!(
+                c.error(),
+                Some(busbar_contract::abi::sdk::export::NO_ROUTE.as_bytes())
+            );
+        }
+        Called::Pending(p) => {
+            p.leak_loans();
+            panic!("serve never answers SHORT");
+        }
+    }
+    // CLOSE crosses as the instance drops; the host warns when it does not answer READY.
+    let closed = logged(|| drop(plugin));
+    assert!(
+        !closed.iter().any(|e| e
+            .iter()
+            .any(|(n, v)| n == "message" && v == "plugin did not close")),
+        "CLOSE did not answer READY: {closed:?}"
     );
-    assert_eq!(c.outcome, Outcome::Refused);
-    assert_eq!(
-        c.error.as_deref(),
-        Some(busbar_contract::abi::sdk::export::NO_ROUTE.as_bytes())
-    );
-    let closed = plugin.call(
-        slot::CLOSE,
-        &mut Frame::new(blank_in::<InHead>(), blank_out::<OutHead>()),
-    );
-    assert_eq!(closed.outcome, Outcome::Ready);
 }
 
 #[test]
@@ -1942,58 +1866,6 @@ fn an_ambiguous_echo_shows_only_an_http_or_https_scheme() {
     assert!(ambiguous_url("HTTP:tok/en@host/x")
         .expect("ambiguous")
         .contains("url `HTTP:***` is ambiguous"));
-}
-
-/// Load the actual webhook through the production dispatcher for ABI operation tests.
-fn loaded_for_test(
-    settings: &[u8],
-) -> (
-    Arc<busbar_plugin_loader::dispatch::Dispatcher>,
-    busbar_plugin_loader::dispatch::Plugin<busbar_plugin_loader::dispatch::kinds::export::Export>,
-) {
-    use busbar_contract::abi::{
-        mechanism::{
-            call::Blob,
-            lifecycle::{self, OpenIn, OpenOut},
-        },
-        sdk::door::{blank_in, blank_out},
-    };
-    use busbar_plugin_loader::dispatch::{
-        self, Bind, ConnTable, DispatchConfig, Dispatcher, Frame, LinkedRow, NoSink,
-    };
-    let d = Arc::new(Dispatcher::new(
-        DispatchConfig::default(),
-        busbar_contract::services::test_caller_binding(),
-    ));
-    let row = LinkedRow::of(crate::door).expect("actual webhook statement");
-    let p = dispatch::load_linked(
-        &row,
-        Bind {
-            instance: Arc::from("unit-door"),
-            max_inflight_cap: 64,
-            sink: Arc::new(NoSink),
-            dispatcher: d.adopter(),
-            conns: ConnTable::Probe,
-        },
-    )
-    .expect("load webhook");
-    let mut input: OpenIn = blank_in();
-    input.settings = Blob {
-        ptr: settings.as_ptr(),
-        len: settings.len(),
-        fmt: busbar_contract::abi::mechanism::call::BLOB_JSON,
-        flags: 0,
-    };
-    input.generation = 1;
-    assert_eq!(
-        p.call(
-            lifecycle::slot::OPEN,
-            &mut Frame::new(input, blank_out::<OpenOut>())
-        )
-        .outcome,
-        Outcome::Ready
-    );
-    (d, p)
 }
 
 /// A `url` written as a reference (`{env:}`, `{file:}`, `{module:}`: a declared reference field) is
