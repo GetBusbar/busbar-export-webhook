@@ -58,9 +58,9 @@ large_futures = "deny"
 
 [workspace.dependencies]
 # TEMPORARY PIN (W1-P-EXPORT-WEBHOOK): core's min3/w1-a4b tip (the seven kinds as kind! blocks, !2518). dev still has the kind stubs; re-pin to dev once !2518 merges.
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "cd493ba1bf99c9bbad9bd7975f79e1fd946d55e3" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "f03d03fbccf3c410eb296ec2381a52abd00a66cf" }
 # The plugin test facade (SDK safe test host): dev-dependency only (IF §15 rule 1b).
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "cd493ba1bf99c9bbad9bd7975f79e1fd946d55e3" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "f03d03fbccf3c410eb296ec2381a52abd00a66cf" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
