@@ -31,6 +31,11 @@ license = "Apache-2.0"
 publish = false
 repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
+# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. None is: `dropped-in`
+# (the plugin package's) only turns the cdylib's door symbol on.
+[workspace.metadata.busbar]
+test-only-features = []
+
 # The ONE fleet clippy allowance (coordinator ruling (a), 2026-10-19): every plugin-built ABI literal
 # spreads `..Type::ZERO` (the zero-spread guard, busbar #1207), which a literal naming every field
 # today trips as needless_update. Members take it with `[lints] workspace = true`.
@@ -52,9 +57,10 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "4c826bf2343d632a06085da43ad9ad81b8f9d499" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "4c826bf2343d632a06085da43ad9ad81b8f9d499" }
-"busbar-core-connector" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "1ef1d27e6a0f3c835d6792db8a2cd17edc5e13d4" }
+# TEMPORARY PIN (W1-P-EXPORT-WEBHOOK): core's min3/w1-a4 tip (kind!, plugin!, the stamp over A3's bridge, A1F, T1's harness). The integrator re-pins to dev once the W1 SDK/ABI packages merge.
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "171557250641acd373c51a997e745d5e5bd189e2" }
+# The plugin test facade (SDK safe test host): dev-dependency only (IF §15 rule 1b).
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "171557250641acd373c51a997e745d5e5bd189e2" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -132,7 +138,6 @@ url = "2"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
 webpki-roots = "1"
 zeroize = "1"
-"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "1ef1d27e6a0f3c835d6792db8a2cd17edc5e13d4" }
 "metrics-exporter-prometheus" = { "default-features" = false, "version" = "0.18.3" }
 "serde_yaml" = { "package" = "serde_yaml_ng", "version" = "0.10" }
 "tikv-jemalloc-ctl" = "0.6"
