@@ -3,145 +3,66 @@
   "title": "request-log-webhook settings",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "url"
-  ],
+  "required": ["url"],
   "properties": {
     "url": {
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "$ref": "#/$defs/reference"
-        }
-      ],
-      "description": "The HTTPS webhook target, as a literal URL or an env/file/module reference resolved by the host. Ambiguous credential-bearing URLs are refused by validate/open; the host enforces HTTPS and public-destination policy."
+      "type": "string",
+      "description": "The webhook target, http:// or https://. The operator may write a secret reference (env, file or module); core resolves it to this plain string before the sink sees it. Core's egress policy and transport judgement decide whether the destination is allowed. A userinfo becomes an Authorization: Basic header; an ambiguous URL (an @ after the host) is refused."
     },
     "auth_header": {
-      "type": [
-        "object",
-        "array",
-        "null"
-      ],
-      "description": "Optional auth header. Null omits it; the legacy [name, value] string pair remains accepted. The name must be an HTTP token other than a framing/connection field, and the value must be a valid HTTP header value; validate/open enforce these checks.",
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "value"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "The header's name, e.g. Authorization.",
-          "minLength": 1,
-          "maxLength": 65535,
-          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
-          "not": {
-            "pattern": "^([cC][oO][nN][tT][eE][nN][tT]-[lL][eE][nN][gG][tT][hH]|[tT][rR][aA][nN][sS][fF][eE][rR]-[eE][nN][cC][oO][dD][iI][nN][gG]|[hH][oO][sS][tT]|[cC][oO][nN][nN][eE][cC][tT][iI][oO][nN]|[tT][eE]|[uU][pP][gG][rR][aA][dD][eE]|[tT][rR][aA][iI][lL][eE][rR]|[kK][eE][eE][pP]-[aA][lL][iI][vV][eE]|[pP][rR][oO][xX][yY]-[cC][oO][nN][nN][eE][cC][tT][iI][oO][nN])$"
+      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. The name must be an HTTP token other than a framing or connection field. 1.x's [name, value] string pair is read and converted.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "value"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 65535 },
+            "value": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["$secret"],
+                  "properties": { "$secret": { "type": "integer", "minimum": 1, "maximum": 65535 } },
+                  "additionalProperties": false
+                },
+                { "type": "string" }
+              ]
+            }
           }
         },
-        "value": {
-          "oneOf": [
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            { "type": "string", "minLength": 1, "maxLength": 65535 },
             {
-              "type": "string",
-              "not": {
-                "pattern": "[\\u0000-\\u0008\\u000a-\\u001f\\u007f]"
-              }
-            },
-            {
-              "$ref": "#/$defs/reference"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["$secret"],
+                  "properties": { "$secret": { "type": "integer", "minimum": 1, "maximum": 65535 } },
+                  "additionalProperties": false
+                },
+                { "type": "string" }
+              ]
             }
           ],
-          "description": "The complete credential header value, preferably provided by an env/file/module reference such as {\"env\":\"WEBHOOK_AUTHORIZATION\"}. The export host also preserves existing literal values."
+          "items": false
         }
-      },
-      "prefixItems": [
-        {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65535,
-          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
-          "not": {
-            "pattern": "^([cC][oO][nN][tT][eE][nN][tT]-[lL][eE][nN][gG][tT][hH]|[tT][rR][aA][nN][sS][fF][eE][rR]-[eE][nN][cC][oO][dD][iI][nN][gG]|[hH][oO][sS][tT]|[cC][oO][nN][nN][eE][cC][tT][iI][oO][nN]|[tT][eE]|[uU][pP][gG][rR][aA][dD][eE]|[tT][rR][aA][iI][lL][eE][rR]|[kK][eE][eE][pP]-[aA][lL][iI][vV][eE]|[pP][rR][oO][xX][yY]-[cC][oO][nN][nN][eE][cC][tT][iI][oO][nN])$"
-          }
-        },
-        {
-          "type": "string",
-          "not": {
-            "pattern": "[\\u0000-\\u0008\\u000a-\\u001f\\u007f]"
-          }
-        }
-      ],
-      "items": false,
-      "minItems": 2,
-      "maxItems": 2,
-      "default": null
-    },
-    "max_inflight_deliveries": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 2305843009213693951,
-      "default": 64,
-      "description": "Max concurrent deliveries for this instance; each instance must specify at least one.",
-      "x-busbar-integer-token": "unsigned"
+      ]
     },
     "delivery_timeout_secs": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 946080000,
-      "default": 2,
-      "description": "Per-delivery timeout, seconds.",
-      "x-busbar-integer-token": "unsigned"
+      "description": "1.x only: converted by open into core's limits.timeout_ms and removed from the bag."
+    },
+    "max_inflight_deliveries": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "1.x only: converted by open into core's limits.max_inflight and removed from the bag."
     }
-  },
-  "$defs": {
-    "reference": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "env"
-          ],
-          "properties": {
-            "env": {
-              "type": "string",
-              "pattern": "\\S"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "file"
-          ],
-          "properties": {
-            "file": {
-              "type": "string",
-              "pattern": "\\S"
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "module"
-          ],
-          "properties": {
-            "module": {
-              "type": "string",
-              "pattern": "\\S"
-            },
-            "settings": {
-              "type": "object"
-            }
-          }
-        }
-      ]
-    }
-  },
-  "x-busbar-settings-profile": "integer-token-v1"
+  }
 }
