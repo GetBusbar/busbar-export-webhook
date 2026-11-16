@@ -20,8 +20,23 @@ const MAX_INFLIGHT: u64 = 65_535;
 /// `max_inflight` (0 was effectively 1); no key, no fragment. The refusal names the key, never a value of the
 /// operator's other than the bound.
 pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
-    let _ = p;
-    todo!("limits")
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(secs) = p.timeout_secs {
+        if secs < 1 {
+            return Err("settings.delivery_timeout_secs must be >= 1");
+        }
+        match secs.checked_mul(1000).filter(|ms| *ms <= MAX_TIMEOUT_MS) {
+            Some(ms) => parts.push(format!("\"timeout_ms\":{ms}")),
+            None => return Err("settings.delivery_timeout_secs must be <= 600: core bounds an instance's limits.timeout_ms at 600,000"),
+        }
+    }
+    if let Some(n) = p.max_inflight {
+        if n > MAX_INFLIGHT {
+            return Err("settings.max_inflight_deliveries must be <= 65,535: core bounds an instance's limits.max_inflight");
+        }
+        parts.push(format!("\"max_inflight\":{}", n.max(1)));
+    }
+    Ok((!parts.is_empty()).then(|| format!("{{{}}}", parts.join(","))))
 }
 
 /// The JSON Pointer of the one position a 1.x literal secret can sit in the canonical bag.
@@ -42,7 +57,21 @@ impl Settled {
     /// CONFIG, CORE_CFG(LIMITS), CORE_CFG(LIFT), then (an export instance) its custody ceiling last: a 2xx from
     /// the receiver is ACCEPTED, the highest level this sink reaches whatever its settings.
     pub fn write(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        let _ = w;
-        todo!("settled")
+        if let Some(bag) = &self.config {
+            settled::config(w, bag)?;
+            if let Some(limits) = &self.limits {
+                settled::core_cfg(w, core_cfg::LIMITS, "", limits.as_bytes())?;
+            }
+            if self.lift {
+                settled::core_cfg(w, core_cfg::LIFT, "", LIFT_POINTER.as_bytes())?;
+            }
+        }
+        w.put_pod(
+            export::tag::CUSTODY,
+            &CustodyRec {
+                level: CUSTODY_ACCEPTED,
+                recheck_s: 0,
+            },
+        )
     }
 }

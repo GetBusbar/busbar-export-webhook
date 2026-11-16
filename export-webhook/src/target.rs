@@ -52,11 +52,76 @@ fn unparsed(url: &str) -> String {
 /// `url` as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is `/***`, a
 /// query `?***`, a fragment is dropped. Text that does not parse keeps only its scheme.
 pub fn masked(url: &str) -> String {
-    let _ = url;
-    todo!("masked")
+    let Ok(u) = url::Url::parse(url) else {
+        return unparsed(url);
+    };
+    if u[url::Position::BeforePath..].contains('@') {
+        return unparsed(url);
+    }
+    let Some(host) = u.host_str() else {
+        return unparsed(url);
+    };
+    let mut out = format!("{}://", u.scheme());
+    if !u.username().is_empty() || u.password().is_some() {
+        out.push_str("***@");
+    }
+    out.push_str(host);
+    if let Some(p) = u.port() {
+        out.push(':');
+        out.push_str(&p.to_string());
+    }
+    if !matches!(u.path(), "" | "/") {
+        out.push_str("/***");
+    }
+    if u.query().is_some() {
+        out.push_str("?***");
+    }
+    out
+}
+
+/// The `authorization` value a userinfo becomes: `Basic ` and the padded standard base64 of `user:password`, each
+/// percent-decoded and kept only when UTF-8 (a username that is not leaves no field; a password that is not is
+/// left out). `None` when the URL carries no userinfo.
+fn basic(u: &url::Url) -> Option<Zeroizing<String>> {
+    if u.username().is_empty() && u.password().is_none() {
+        return None;
+    }
+    let user = percent_decode_str(u.username()).decode_utf8().ok()?;
+    let pass = u
+        .password()
+        .and_then(|p| percent_decode_str(p).decode_utf8().ok());
+    let mut pair = Zeroizing::new(String::with_capacity(
+        user.len() + 1 + pass.as_ref().map_or(0, |p| p.len()),
+    ));
+    pair.push_str(&user);
+    pair.push(':');
+    if let Some(p) = &pass {
+        pair.push_str(p);
+    }
+    let mut value = Zeroizing::new(String::from("Basic "));
+    value.push_str(&STANDARD.encode(pair.as_bytes()));
+    Some(value)
 }
 
 pub fn parse(text: &str) -> Result<Target, Refusal> {
-    let _ = text;
-    todo!("target")
+    let mut u = match url::Url::parse(text) {
+        Ok(u) => u,
+        Err(_) if text.contains('@') => return Err(Refusal::Ambiguous),
+        Err(_) => return Err(Refusal::NotUrl),
+    };
+    if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+        return Err(Refusal::NotUrl);
+    }
+    if u[url::Position::BeforePath..].contains('@') {
+        return Err(Refusal::Ambiguous);
+    }
+    let basic = basic(&u);
+    // `set_*` fail only for a URL that cannot carry a userinfo, which a host-bearing http(s) URL is not.
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    Ok(Target {
+        url: String::from(u),
+        basic,
+        log: masked(text),
+    })
 }
