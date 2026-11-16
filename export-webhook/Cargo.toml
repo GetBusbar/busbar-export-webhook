@@ -39,9 +39,14 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-# Real ABI operation tests use the production dispatcher.
+# The plugin test facade (SDK-SAFE-TEST-HOST): the safe test host the door tests drive the actual
+# webhook through, and the boundary's one test allocator (`Watch`) the wipe probe observes with.
+busbar-plugin-test = { workspace = true }
+# Only `src/tests/check_slot_raw.rs`, not yet on the safe host (its CHECK `in` needs a reviewed
+# `CheckInstance` row); goes with that file's port.
 busbar-plugin-loader = { workspace = true , features = ["test-support"] }
-# The plugin test support (a fake host over safe Rust): dev-only, never in a shipped image.
+# The test caller binding the safe host binds instances with (`test_caller_binding`) and the test
+# seal the settings-resolution fixture reads with: dev-only, never in a shipped image.
 busbar-contract = { workspace = true, features = ["test-seal"] }
 # The tests' RFC 4648 vectors for the Basic value's base64 (the encoding is the SDK's,
 # `sdk::url::basic_authorization`).
