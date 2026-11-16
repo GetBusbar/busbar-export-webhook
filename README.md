@@ -11,70 +11,67 @@ First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (modu
 
 ## What it is for
 
-`busbar-export-webhook` is a `kind: export` busbar plugin. It POSTs each request-log line, as compact
-JSON, to the operator's `https://` target through the host's connector (the plugin never dials).
-Deliveries are fire-and-forget and never retried:
+`busbar-export-webhook` is a `kind: export` busbar plugin on the MIN-3 interface (`busbar-plugin-abi`). It POSTs
+each request-log line (the `logs` stream), as the compact JSON line it is, to the operator's URL through the host's
+FETCH step. The plugin never dials, retries, times a request or bounds its own concurrency: busbar's core owns the
+batching, the delivery's identity, the retry schedule and breaker, the per-delivery timeout and the in-flight bound
+(`limits`), the egress and TLS judgement of the target, and the secret's custody.
 
-- a non-2xx answer drops that line and warns BUSBAR-7071; a transport failure drops it and warns
-  BUSBAR-7072, as does each line of a batch met by an admission the host could not answer (that
-  failure is also logged once at ERROR, and the next delivery asks again);
-- a target the host refuses raises BUSBAR-7070 once at boot and disables the instance until a reload;
-- a reload that changes the url or auth header mid-batch drops the batch's remaining lines with
-  BUSBAR-7109, unless the host pins the batch's bindings.
+For each line the plugin sends `content-type: application/json`, the URL's userinfo as `Authorization: Basic`
+(a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <delivery>-<line>`, where
+`delivery` is core's id for the line set (a resend keeps it) and `<line>` is the line's index in it. It answers
+`ACK{accepted}`, the prefix the receiver took; a 2xx is the receiver's receipt (custody ACCEPTED, the default).
+
+- A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. Core resends the rest under
+  the same `delivery` with `attempt` + 1, on its backoff, honouring `Retry-After` (stated to core as a fact).
+- Any other non-2xx answer drops that one line and warns BUSBAR-busbar-export-webhook-7071.
+- A target the host refuses (egress policy or transport judgement) fails the delivery REFUSED, code
+  BUSBAR-busbar-export-webhook-7070; the operator fixes `url` and reloads.
+
+Diagnostics are documented in [docs/diagnostics.json](docs/diagnostics.json).
 
 ## Config
 
-Configured under the `request-log-webhook` module name (`export.<name>.module: request-log-webhook`), with these `settings:` (unknown keys are refused):
+Configured under the `request-log-webhook` module name (`export.<name>.module: request-log-webhook`), with these
+settings (unknown keys are refused):
 
 | key | default | meaning |
 |---|---|---|
-| `url` | required | The webhook target. `https://` only; a loopback, link-local, private, CGNAT or unique-local host is refused by busbar's one destination guard unless `advanced.allow_destinations` names it, and a cloud-metadata host always. May be a secret reference (`{env:}`, `{file:}`, `{module:}`) when it carries a credential. |
-| `auth_header` | none | `{ name, value }`: one header sent on every delivery. Prefer a secret reference (`{env:}`, `{file:}`, `{module:}`) for `value`; the export host also preserves existing literal header values. |
-| `max_inflight_deliveries` | 64 | Concurrent deliveries for this instance; each instance must be at least 1 and must not exceed `usize::MAX >> 3`. |
-| `delivery_timeout_secs` | 2 | Per-delivery deadline in seconds, from 1 up to 30 years (946080000). |
+| `url` | required | The webhook target, `https://` (or `http://`, which core's transport judgement decides on). May be a secret reference (`{env:}`, `{file:}`, `{module:}`); the plugin always sees the plain string. |
+| `auth_header` | none | `{ name, value }`: one header sent on every delivery; `value` is a secret reference. The name must be an HTTP token other than a framing or connection field. |
+
+The delivery timeout and the in-flight bound are core's `limits` (`timeout_ms`, `max_inflight`), written beside
+`module`, not in these settings.
 
 Security notes:
 
-- Only `https://` targets are dialled, to public destinations.
 - A `user:pass@` in the url is not sent in the url: it becomes an `Authorization: Basic` header.
-- An ambiguous url is refused: an `@` after the host (a credential holding an unescaped `/`, `?` or `#`) would be dialled as a host. Percent-encode the credential.
-- An `auth_header` that cannot be sent (an invalid name or value) is refused, as is one named for a framing or connection field (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`, `keep-alive`, `proxy-connection`); `validate`, `open`, `refresh` and `check` refuse alike.
-- Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as `/***` and a query as `?***`, and cut the url's parts and the request's credentials from the host's failure text.
+- An ambiguous url is refused: an `@` after the host (a credential holding an unescaped `/`, `?` or `#`) would be
+  read as the host. Percent-encode the credential.
+- An `auth_header` that cannot be sent (an invalid name or value) is refused, as is one named for a framing or
+  connection field (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`,
+  `keep-alive`, `proxy-connection`). A refusal names the field, never the value.
+- Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as
+  `/***` and a query as `?***`.
 
-## Differences from 1.5.5
+## Older settings (`open` is the migration)
 
-- Each instance must set `max_inflight_deliveries` to at least 1. A positive sibling no longer makes
-  a zero value valid. The one-shot configuration migration changes historical zero values to their effective delivery
-  limit of 1 and reports the correction; rerunning migration leaves the result unchanged.
-- Target-admission diagnostics name `settings.url` in the exporter's log context and preserve the
-  host's scrubbed refusal reason.
-
-- A mistyped `auth_header` (a string where `{ name, value }` belongs) or an unknown key under it is
-  refused without quoting the text: the refusal reads `invalid type: string "***"` or
-  ``unknown field `***` ``. 1.5.5 (serde's derived reader, `crates/busbar/src/config/mod.rs:3499`)
-  quoted it, and that text is most often the credential.
-- An `auth_header` whose name or value cannot be built as an HTTP header is refused at validation
-  and open (and removed by the migration from 1.5.5). 1.5.5 (`crates/busbar/src/export/webhook.rs:148`)
-  left such a header out and POSTed every line without it, unauthenticated.
-- An `auth_header` named for a framing or connection field (`content-length`, `host`,
-  `connection`, ...) is refused at validation and open (and removed by the migration from 1.5.5): the
-  sink's framer states those fields itself. 1.5.5 (`crates/busbar/src/export/webhook.rs:148`) passed
-  such a name to its HTTP client.
+`open` converts an older bag on every load path and answers the canonical one: `delivery_timeout_secs` becomes
+`limits.timeout_ms` and `max_inflight_deliveries` becomes `limits.max_inflight` (a `0` was effectively `1`); the
+`[name, value]` header pair becomes `{ name, value }`; a 1.x literal header value is handed to core to lift into a
+secret file; an `auth_header` 1.5.5 left out (an unbuildable one in a 1.x bag) is left out. A current bag converts
+to nothing and writes nothing.
 
 ## Build
 
-```bash
-cargo build --release -p busbar-export-webhook-plugin --features dropped-in
-```
+CI builds the cdylib in a release `--lib` step with no dev units; it exports one symbol, `busbar_plugin`
+(`export!`).
 
 ## Tests
 
-```bash
-cargo test --workspace --locked
-```
+CI runs `cargo test --workspace --locked`. The tests run through the SDK's safe test host
+(`busbar-plugin-test`): the export suite, `migrate` and C-ERRORS. The repo has no `unsafe`.
 
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
-
-Private destinations are governed by busbar's one destination guard, not by this plugin: the plugin never dials on its own, and one setting, `advanced.block_private_addresses` with `advanced.allow_destinations`, governs every outbound connection busbar and its plugins make. A webhook receiver on a private network is reached by listing its host there. A cloud-metadata address is refused whatever is listed. See busbar's [configuration reference](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md#advanced).

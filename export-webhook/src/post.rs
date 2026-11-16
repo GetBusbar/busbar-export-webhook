@@ -37,15 +37,21 @@ pub fn lines(batch: &[u8]) -> Lines<'_> {
 impl<'a> Iterator for Lines<'a> {
     type Item = &'a [u8];
     fn next(&mut self) -> Option<&'a [u8]> {
-        let _ = &self.rest;
-        todo!("lines")
+        while !self.rest.is_empty() {
+            let end = memchr::memchr(b'\n', self.rest).unwrap_or(self.rest.len());
+            let line = &self.rest[..end];
+            self.rest = self.rest.get(end + 1..).unwrap_or(&[]);
+            if !line.is_empty() {
+                return Some(line);
+            }
+        }
+        None
     }
 }
 
 /// The `Idempotency-Key` of line `i` of delivery `delivery`: `(delivery, i)` names the line across resends.
 pub fn idempotency_key(delivery: u64, i: u64) -> String {
-    let _ = (delivery, i);
-    todo!("key")
+    format!("{delivery}-{i}")
 }
 
 /// What the receiver's answer means for one line.
@@ -65,30 +71,79 @@ pub enum Verdict {
 
 /// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
 pub fn retry_after(headers: &[(String, Vec<u8>)]) -> Option<u64> {
-    let _ = headers;
-    todo!("retry-after")
+    headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| std::str::from_utf8(v).ok())
+        .and_then(|v| v.trim().parse().ok())
 }
 
 pub fn verdict(status: u16, headers: &[(String, Vec<u8>)]) -> Verdict {
-    let _ = (status, headers);
-    todo!("verdict")
+    match status {
+        200..=299 => Verdict::Sent,
+        408 | 425 | 429 | 500..=599 => Verdict::Retry {
+            status,
+            retry_after_s: retry_after(headers),
+        },
+        other => Verdict::Dropped(other),
+    }
 }
 
 /// The Fail a stopped batch carries: the receiver's status and `Retry-After` as facts, never a decision.
 pub fn upstream_fail(target: &str, status: u16, retry_after_s: Option<u64>) -> Fail {
-    let _ = (target, status, retry_after_s);
-    todo!("upstream fail")
+    let fail = Fail::failed_because(
+        failed::F_UPSTREAM,
+        format!("request-log webhook {target} answered status {status}"),
+    )
+    .with_error(NON_2XX)
+    .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
+    match retry_after_s {
+        Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
+        None => fail,
+    }
 }
 
 /// The Fail a failed step carries. The text names the target only as the log lines do (masked).
 pub fn step_fail(target: &str, e: NeedErr) -> Fail {
-    let _ = (target, e);
-    todo!("step fail")
+    match e {
+        NeedErr::Denied => Fail::refused_because(
+            refused::R_DENIED,
+            format!("the host refused the webhook target {target}; fix settings.url"),
+        )
+        .with_error(DISABLED),
+        NeedErr::Timeout => Fail::failed_because(
+            failed::F_TIMEOUT,
+            format!("request-log webhook {target} did not answer in time"),
+        )
+        .with_error(TRANSPORT_ERROR),
+        NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => Fail::failed_because(
+            failed::F_UNAVAILABLE,
+            format!("request-log webhook {target} could not be reached"),
+        )
+        .with_error(TRANSPORT_ERROR),
+        NeedErr::Limit => Fail::failed_because(
+            failed::F_LIMIT,
+            format!("request-log webhook {target} hit a size or quota limit"),
+        )
+        .with_error(TRANSPORT_ERROR),
+        NeedErr::Absent | NeedErr::Taken | NeedErr::Skipped | NeedErr::Invalid => {
+            Fail::failed_because(
+                failed::F_INTERNAL,
+                format!("request-log webhook {target}: the host could not run the request"),
+            )
+        }
+    }
 }
 
 /// `deliver`'s answer: `ACK{accepted}` (a prefix; no CUSTODY, so ACCEPTED: a 2xx is the receiver's receipt). A
 /// batch that stopped before its first line was taken answers the stop's Fail instead, so core backs off.
 pub fn answer(accepted: u64, stop: Option<Fail>) -> Result<Reply, Fail> {
-    let _ = (accepted, stop);
-    todo!("answer")
+    if accepted == 0 {
+        if let Some(fail) = stop {
+            return Err(fail);
+        }
+    }
+    let mut reply = Reply::with_capacity(24);
+    reply.put_pod(export::tag::ACK, &Ack { accepted })?;
+    Ok(reply)
 }

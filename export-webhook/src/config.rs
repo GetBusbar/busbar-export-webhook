@@ -73,8 +73,20 @@ pub struct Parsed {
 pub const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
-    let _ = bytes;
-    todo!("W1-P-EXPORT-WEBHOOK: the settings grammar")
+    let bag: Bag = sonic_rs::from_slice(bytes).map_err(|_| NOT_SETTINGS)?;
+    let pair = matches!(bag.auth_header, Some(HeaderIn::Pair(..)));
+    let header = bag.auth_header.map(|h| match h {
+        HeaderIn::Object(h) => h,
+        HeaderIn::Pair(name, value) => Header { name, value },
+    });
+    let limits = bag.max_inflight_deliveries.is_some() || bag.delivery_timeout_secs.is_some();
+    Ok(Parsed {
+        url: bag.url,
+        header,
+        timeout_secs: bag.delivery_timeout_secs,
+        max_inflight: bag.max_inflight_deliveries,
+        older: limits || pair,
+    })
 }
 
 /// The canonical bag: `url` and, when there is one, `auth_header`.
@@ -86,8 +98,11 @@ struct Canonical<'a> {
 }
 
 pub fn canonical(url: &str, header: Option<&Header>) -> Vec<u8> {
-    let _ = (url, header);
-    todo!("canonical bag")
+    sonic_rs::to_vec(&Canonical {
+        url,
+        auth_header: header,
+    })
+    .unwrap_or_default()
 }
 
 /// Header names the sink's request states itself (framing and connection fields): a configured one could desync
@@ -136,6 +151,19 @@ pub fn value_builds(value: &[u8]) -> bool {
 /// What is wrong with the header, `value` being the bytes when they are known (a literal, or a secret `open`
 /// fetched); a handle `check` cannot resolve is judged by its name alone.
 pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<Unbuildable> {
-    let _ = (header, value);
-    todo!("header check")
+    let name = header.name.as_bytes();
+    if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
+        return Some(Unbuildable::Framing);
+    }
+    if name.is_empty() || name.len() > usize::from(u16::MAX) || !name.iter().all(|b| token(*b)) {
+        return Some(Unbuildable::NotHttp);
+    }
+    let known = match (&header.value, value) {
+        (_, Some(v)) => Some(v),
+        (Value::Literal(s), None) => Some(s.as_bytes()),
+        (Value::Secret(_), None) => None,
+    };
+    known
+        .filter(|v| !value_builds(v))
+        .map(|_| Unbuildable::NotHttp)
 }
