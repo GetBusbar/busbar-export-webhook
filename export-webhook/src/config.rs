@@ -8,6 +8,8 @@
 //! Nothing here echoes the text it refused: a refusal names the field, never the value (the url and the header's
 //! value are credentials most often).
 
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 /// `{"$secret": n}`: the handle core writes where the operator's secret reference stood (IF §12.7).
@@ -20,11 +22,35 @@ pub struct Handle {
 
 /// The header's value: a handle (the canonical shape) or, on an unstamped boot only, the 1.x literal string that
 /// `open` answers `CORE_CFG(LIFT)` for.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Clone, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Value {
     Secret(Handle),
     Literal(String),
+}
+
+// Read by hand, not through `#[serde(untagged)]`: untagged buffers the input, and the handle's number reaches the
+// buffer as a `sonic_rs::NUMBER_TOKEN` map that `u32` cannot then be read from.
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a secret handle or a string")
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Value, E> {
+                Ok(Value::Literal(s.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(self, s: String) -> Result<Value, E> {
+                Ok(Value::Literal(s))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Value, A::Error> {
+                Handle::deserialize(MapAccessDeserializer::new(m)).map(Value::Secret)
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// `{ name, value }`: the canonical `auth_header`.
@@ -36,11 +62,38 @@ pub struct Header {
 }
 
 /// The header as written: the object, or 1.x's `[name, value]` pair.
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum HeaderIn {
     Object(Header),
     Pair(String, Value),
+}
+
+impl<'de> Deserialize<'de> for HeaderIn {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = HeaderIn;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a { name, value } object or a [name, value] pair")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<HeaderIn, A::Error> {
+                Header::deserialize(MapAccessDeserializer::new(m)).map(HeaderIn::Object)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<HeaderIn, A::Error> {
+                use serde::de::Error;
+                let name = s
+                    .next_element::<String>()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let value = s
+                    .next_element::<Value>()?
+                    .ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                if s.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(3, &self));
+                }
+                Ok(HeaderIn::Pair(name, value))
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// The bag as written, every accepted shape.
