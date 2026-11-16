@@ -177,7 +177,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 [[package]]
 name = "busbar-contract"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -212,7 +212,7 @@ dependencies = [
 [[package]]
 name = "busbar-crypto"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "busbar-crypto-backend",
  "dimpl",
@@ -262,7 +262,7 @@ dependencies = [
 [[package]]
 name = "busbar-ffi"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "libloading",
  "loom",
@@ -273,13 +273,14 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-abi"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "aho-corasick",
  "arc-swap",
  "base64 0.22.1",
  "busbar-crypto",
  "busbar-ffi",
+ "crossbeam-queue",
  "hex",
  "percent-encoding",
  "zerocopy",
@@ -289,10 +290,11 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-loader"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "arc-swap",
  "busbar-contract",
+ "busbar-ffi",
  "busbar-plugin-abi",
  "flate2",
  "foldhash",
@@ -303,6 +305,7 @@ dependencies = [
  "olpc-cjson",
  "serde",
  "serde_json",
+ "sonic-rs",
  "tar",
  "time",
  "tokio",
@@ -314,11 +317,12 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-test"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=171557250641acd373c51a997e745d5e5bd189e2#171557250641acd373c51a997e745d5e5bd189e2"
+source = "git+https://github.com/GetBusbar/busbar?rev=3b7ba13d96767682f5c1ec696dc04e03ae1c799b#3b7ba13d96767682f5c1ec696dc04e03ae1c799b"
 dependencies = [
  "busbar-contract",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "zeroize",
 ]
 
 [[package]]
@@ -405,6 +409,21 @@ checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crunchy"
@@ -999,7 +1018,7 @@ version = "0.1.4"
 source = "git+https://github.com/MattJackson/olpc-cjson?rev=0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e#0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e"
 dependencies = [
  "serde",
- "serde_json",
+ "sonic-rs",
  "unicode-normalization",
 ]
 
