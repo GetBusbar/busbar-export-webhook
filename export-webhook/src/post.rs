@@ -18,7 +18,7 @@ pub const DISABLED: u16 = 7070;
 /// BUSBAR-7071: a line was dropped (the receiver answered a status that will not pass).
 pub const NON_2XX: u16 = 7071;
 /// BUSBAR-7072: a transport failure.
-pub const TRANSPORT_ERROR: u16 = 7072;
+const TRANSPORT_ERROR: u16 = 7072;
 /// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 

@@ -123,7 +123,7 @@ pub struct Parsed {
 }
 
 /// What a bag that does not parse says (never the text it refused).
-pub const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
+const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
     let bag: Bag = sonic_rs::from_slice(bytes).map_err(|_| NOT_SETTINGS)?;
@@ -195,7 +195,7 @@ fn token(b: u8) -> bool {
 }
 
 /// Whether a header value's bytes can be sent: tab, space, visible ASCII and non-ASCII, no other control byte.
-pub fn value_builds(value: &[u8]) -> bool {
+fn value_builds(value: &[u8]) -> bool {
     value
         .iter()
         .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f))
