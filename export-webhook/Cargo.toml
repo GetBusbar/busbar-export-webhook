@@ -4,55 +4,34 @@ name = "busbar-export-webhook"
 version = "1.6.0"
 edition = "2021"
 rust-version = "1.97"
-description = "The request-log WEBHOOK export sink as a kind:export plugin: POSTs each request-log line to the operator's https:// target through the host's connector (it never dials), linked into the busbar binary or dropped into plugins/ — one crate, one registration."
+description = "The request-log WEBHOOK export sink as a kind:export plugin on the MIN-3 interface: POSTs each request-log line to the operator's URL through the host's FETCH step (it never dials), linked into the busbar binary or dropped into plugins/."
 license = "Apache-2.0"
 publish = false
 
 [lib]
-# rlib: THE LOGIC and its door. A build that LINKS this crate registers `door` as its compiled-in
-# row (no symbol is exported from here); the sibling `busbar-export-webhook-plugin` cdylib exports
-# the same door as `busbar_plugin_door`. One source, both doors (THE DESIGN §11.4).
+# rlib: THE LOGIC. A build that LINKS this crate registers `PLUGIN`; the sibling `busbar-export-webhook-plugin`
+# cdylib exports the same header as its one symbol. One source, both doors.
 crate-type = ["rlib"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (#40: contract only; DECISIONS #84 merged the plugin SDK into it
-# as `busbar_contract::abi::sdk`, so a plugin's busbar closure is exactly busbar-contract). Pinned by
-# git rev to the busbar commit in `.busbar-ref`; a busbar build that links this crate `[patch]`es the
-# busbar git source to its own tree, so ONE copy of the contract links.
-busbar-contract = { workspace = true }
-# The settings shape (`deny_unknown_fields`, so the operator's typo is the same refusal it was).
+# The ONE busbar crate a plugin names (IF §15 rule 1a): the MIN-3 plugin interface. Pinned by git rev in `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
+# The settings shape; the JSON codec is sonic-rs (AGREED 223), never serde_json (IF §15 rule 4c).
 serde = { workspace = true }
-serde_json = { workspace = true }
-# The line walk finds each newline with SIMD; already in the lock through serde_json.
-memchr = { workspace = true }
-# The WHATWG parser the sink reads its target by: the request's path and query, the userinfo's Basic
-# value, the ambiguous-url refusal and the masked target its own lines name.
+sonic-rs = { workspace = true }
+# The WHATWG parser the sink reads its target by: the request's path and query, the userinfo's Basic value and
+# the ambiguous-url refusal.
 url = { workspace = true }
-# The credential bytes the instance holds (the auth header's value, the request's `authorization`)
-# are wiped when dropped (`Zeroize`, beside busbar_contract::secure custody); busbar's own workspace row, no new crate in the lock.
+percent-encoding = { workspace = true }
+base64 = { workspace = true }
+# The line walk finds each newline with SIMD.
+memchr = { workspace = true }
+# The credential bytes the instance holds are wiped when dropped.
 zeroize = { workspace = true }
-# The sink's operator log lines, with the catalogue's `diag` banner field; the door's call capture
-# carries them to the instance's plugin log (THE DESIGN §11.2).
-tracing = { workspace = true }
-# The batch is split into lines with a vectorised newline search (the same crate the contract
-# already links).
 
 [dev-dependencies]
-jsonschema = { workspace = true }
-# The plugin test facade (SDK-SAFE-TEST-HOST): the safe test host the door tests drive the actual
-# webhook through, and the boundary's one test allocator (`Watch`) the wipe probe observes with.
+# The plugin test facade (SDK safe test host): the one busbar dev-dependency (IF §15 rule 1b).
 busbar-plugin-test = { workspace = true }
-# Only `src/tests/check_slot_raw.rs`, not yet on the safe host (its CHECK `in` needs a reviewed
-# `CheckInstance` row); goes with that file's port.
-busbar-plugin-loader = { workspace = true , features = ["test-support"] }
-# The test caller binding the safe host binds instances with (`test_caller_binding`) and the test
-# seal the settings-resolution fixture reads with: dev-only, never in a shipped image.
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# The tests' RFC 4648 vectors for the Basic value's base64 (the encoding is the SDK's,
-# `sdk::url::basic_authorization`).
-base64 = { workspace = true }
 
-[package.metadata.busbar.test-contexts]
-config_migrate_export = [{ path = "tests/root/config_migrate.rs" }]
 [lints]
 workspace = true

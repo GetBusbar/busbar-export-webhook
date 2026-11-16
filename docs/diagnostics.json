@@ -1,0 +1,46 @@
+[
+  {
+    "code": "BUSBAR-busbar-export-webhook-7070",
+    "number": 7070,
+    "plugin": "busbar-export-webhook",
+    "slug": "webhook-target-refused",
+    "title": "Webhook log target refused by the host",
+    "summary": "The host refused the webhook exporter's target when a delivery tried to reach it (the destination is outside the egress policy, or the transport judgement refused it), so the request logs are NOT delivered. This is a configuration problem, not a transient delivery failure.",
+    "action": "Fix the named webhook exporter's `url` (a destination the host's egress and transport policy admit) and reload the configuration.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-busbar-export-webhook-7071",
+    "number": 7071,
+    "plugin": "busbar-export-webhook",
+    "slug": "webhook-line-dropped",
+    "title": "Webhook log line dropped (non-2xx that will not pass)",
+    "summary": "A request-log webhook POST got a status the sink will not resend for (a 4xx other than 408, 425 and 429, or a redirect), so that one log line was dropped. A 408, 425, 429 or 5xx stops the batch instead and core resends the rest with the same delivery id. It is warned on every dropped line: a receiver that refuses the lines is the operator's to fix.",
+    "action": "Check the receiver named in the line: its authentication, path and what it accepts. Each dropped line is its own warn line.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-busbar-export-webhook-7072",
+    "number": 7072,
+    "plugin": "busbar-export-webhook",
+    "slug": "webhook-delivery-transport-error",
+    "title": "Webhook log delivery transport error",
+    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size limit, so the batch stopped at that line. Core resends the rest on its retry schedule with the same delivery id and a higher attempt; the sink never retries itself.",
+    "action": "If logs are being lost, check the receiver's reachability. Core's retry and breaker settings govern how long it keeps trying.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-busbar-export-webhook-7109",
+    "number": 7109,
+    "plugin": "busbar-export-webhook",
+    "slug": "webhook-batch-dropped-on-reload",
+    "title": "Webhook log batch cut short by a settings reload (retired)",
+    "summary": "Retired in 1.6.0: a reload no longer cuts a delivery in flight. The old instance finishes its delivery on the settings it started under while the new one opens.",
+    "action": "None.",
+    "since": "1.6.0",
+    "retired": true
+  }
+]
