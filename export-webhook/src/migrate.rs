@@ -1,83 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The door's `migrate` conversion for webhook settings, reachable only from `migrate`.
+//! `open`'s own conversion of an older bag (IF §47; called only from `open`, `check` and `settled`): 1.x's two
+//! limits keys leave the bag for core's `limits` as `CORE_CFG(LIMITS)`, the `[name, value]` header becomes the
+//! object, a 1.x literal header value is handed to core to lift into a secret file (`CORE_CFG(LIFT)`), a zero
+//! in-flight bound becomes the 1 it effectively was, and a header 1.5.5 left out is left out here. A current bag
+//! (`{url}` or `{url, auth_header}` with a handle) converts to nothing and writes nothing.
 
-use crate::wipe_probe;
-use crate::{framing_words, header_builds, is_framing, Settings};
-use busbar_contract::abi::sdk::cred::SettingsValue;
-use busbar_contract::abi::sdk::migrate::{Migrate, Migrated};
+use busbar_plugin_abi::export::{self, CustodyRec, CUSTODY_ACCEPTED};
+use busbar_plugin_abi::records::{core_cfg, settled, Full, Out, Writer};
 
-/// The migration's report line when it removes an `auth_header` 1.6.0 refuses.
-pub(crate) const REMOVED_AUTH_HEADER: &str =
-    "removed settings.auth_header: 1.6.0 does not send it, as it \
-     cannot be sent as an HTTP header (its name or value is not a valid HTTP header), which 1.6.0 \
-     refuses at validation and open";
+use crate::config::Parsed;
 
-/// The migration's report line when it removes an `auth_header` named for a framing or connection
-/// field, which the http framer states itself ([`framing_words`]).
-pub(crate) fn removed_framing_header(name: &str) -> String {
-    format!(
-        "removed {}, which 1.6.0 refuses at validation and open",
-        framing_words(name)
-    )
+/// Core's bounds on `limits` (IF §12.22).
+const MAX_TIMEOUT_MS: u64 = 600_000;
+const MAX_INFLIGHT: u64 = 65_535;
+
+/// `CORE_CFG(LIMITS, "", {...})`: 1.x's `delivery_timeout_secs` as `timeout_ms` and `max_inflight_deliveries` as
+/// `max_inflight` (0 was effectively 1); no key, no fragment. The refusal names the key, never a value of the
+/// operator's other than the bound.
+pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
+    let _ = p;
+    todo!("limits")
 }
 
-/// The migration receipt for making a historical zero limit's effective value explicit.
-pub(crate) const MIGRATED_ZERO_INFLIGHT: &str =
-    "changed settings.max_inflight_deliveries: 0 -> 1 (preserves the historical effective per-instance limit)";
+/// The JSON Pointer of the one position a 1.x literal secret can sit in the canonical bag.
+const LIFT_POINTER: &str = "\"/auth_header/value\"";
 
-/// Migrates webhook settings once, before validation: make the effective zero limit explicit and
-/// remove an auth header that validation refuses. This entry is not part of the serving runtime.
-pub(crate) struct Migration;
-
-impl Migrate for Migration {
-    type Kind = busbar_contract::plugin::markers::ExportKind;
-    fn migrate(mut settings: serde_json::Value, _: &str) -> Migrated {
-        let mut report = Vec::new();
-        if let Some(bound) = settings
-            .get_mut("max_inflight_deliveries")
-            .filter(|bound| bound.as_u64() == Some(0))
-        {
-            *bound = serde_json::Value::from(1);
-            report.push(MIGRATED_ZERO_INFLIGHT.to_string());
-        }
-        if auth_header_unbuildable(&settings) {
-            let framing = settings
-                .pointer("/auth_header/name")
-                .or_else(|| settings.pointer("/auth_header/0"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|n| is_framing(n))
-                .map(removed_framing_header);
-            let removed = settings
-                .as_object_mut()
-                .and_then(|section| section.remove("auth_header"));
-            if let Some(value) = removed {
-                wipe_probe::watch_value("removed migration header", &value);
-                drop(SettingsValue::from(value));
-                report.push(framing.unwrap_or_else(|| REMOVED_AUTH_HEADER.to_string()));
-            }
-        }
-        Migrated::new(settings, report, Vec::new())
-    }
+/// What `open` hands core beside INSTANCE.
+#[derive(Default)]
+pub struct Settled {
+    /// The canonical bag, when the bag `open` was given was an older shape.
+    pub config: Option<Vec<u8>>,
+    /// The `limits` object (JSON), when the older bag held a limits key.
+    pub limits: Option<String>,
+    /// The CONFIG's header value is a 1.x literal: core lifts it.
+    pub lift: bool,
 }
 
-/// Whether `settings` are refused at validation for their auth header ([`instance_checks`]), a
-/// referenced value read as one that builds.
-fn auth_header_unbuildable(settings: &serde_json::Value) -> bool {
-    let mut probe = SettingsValue::from(settings.clone());
-    wipe_probe::watch_value("migration probe JSON", &probe);
-    // The section as written: a reference (`{env:}`, `{file:}`, `{module:}`) in either declared
-    // reference-capable field is not resolved yet, so it stands in as text for the probe.
-    for field in ["/url", "/auth_header/value", "/auth_header/1"] {
-        if let Some(value) = probe.pointer_mut(field).filter(|v| v.is_object()) {
-            *value = {
-                let old = std::mem::replace(value, serde_json::Value::Null);
-                drop(SettingsValue::from(old));
-                serde_json::Value::String(String::new())
-            };
-        }
+impl Settled {
+    /// CONFIG, CORE_CFG(LIMITS), CORE_CFG(LIFT), then (an export instance) its custody ceiling last: a 2xx from
+    /// the receiver is ACCEPTED, the highest level this sink reaches whatever its settings.
+    pub fn write(&self, w: &mut Out<'_>) -> Result<(), Full> {
+        let _ = w;
+        todo!("settled")
     }
-    <Settings as serde::Deserialize>::deserialize(&*probe)
-        .is_ok_and(|s| s.auth_header.as_ref().is_some_and(|h| !header_builds(h)))
 }

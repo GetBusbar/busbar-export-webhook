@@ -5,55 +5,18 @@ version = "1.6.0"
 publish = false            # first-party signed cdylib, shipped as a packed/signed tarball, not to crates.io
 edition = "2021"
 rust-version = "1.97"
-description = "First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (`module: request-log-webhook`), packaged as a droppable busbar plugin. Drop the signed tarball into `plugins/` and name it from an `export.<name>.module: request-log-webhook` block."
+description = "First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (`module: request-log-webhook`), packaged as a droppable busbar plugin."
 license = "Apache-2.0"
 
 [lib]
-# cdylib: the DROPPED-IN door (a signed tarball in `plugins/`). rlib: REQUIRED for `cargo test` to
-# emit the cdylib artifact the conformance test packs (a cdylib-only package builds a trivial test
-# harness and never produces the .so/.dylib — the store-postgres-plugin / store-mysql-plugin note).
+# cdylib: the DROPPED-IN door (a signed tarball in `plugins/`). rlib: so `cargo test` can build the crate.
 crate-type = ["cdylib", "rlib"]
 
-[features]
-# THE DROPPED-IN DOOR: `export_door!` emits the one C symbol `busbar_plugin_door`, and ONLY the
-# dropped-in cdylib may export it (compiled in = dropped in, one table: a busbar build that links
-# this crate as a row, alone or beside others, must carry no door symbol, or two doors in one
-# binary multiply define it under `lto = "fat"`). OFF by default; the dropped-in artifact is built
-# `cargo build --release -p busbar-export-webhook-plugin --features dropped-in`, and `cargo test` names this crate
-# below with it on so the cdylib the conformance test opens carries the door.
-dropped-in = []
-
 [dependencies]
-# THE LOGIC, same repo: its `door` is the door this image exports.
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-export-webhook = { path = "../export-webhook" }
-# `export_door!`, the macro that emits the image's one symbol. Same pinned rev as the logic crate's.
-busbar-contract = { workspace = true }
+# `export!` (busbar-ffi's one macro, re-exported): the image's only `unsafe` token, in the SDK's own macro.
+busbar-plugin-abi = { workspace = true }
 
-[dev-dependencies]
-# The conformance test opens this crate's own cdylib WITH its dropped-in door on (see `[features]`).
-busbar-export-webhook-plugin = { path = ".", features = ["dropped-in"] }
-# The loader, the host connector and the kernel serve only the tests not yet on the safe test host
-# (conformance.rs, deliver.rs, migrate.rs, reference_url.rs and their support/: rows the facade does
-# not have yet); they go with those files' ports. Dev-only, never in the shipped artifact.
-busbar-plugin-loader = { workspace = true , features = ["test-support"] }
-busbar-core-connector = { workspace = true }
-busbar-kernel = { workspace = true }
-tokio = { workspace = true, features = ["rt", "net", "time"] }
-rustls = { workspace = true }
-rustls-pki-types = { workspace = true }
-rcgen = { workspace = true, features = ["pem"] }
-# The suite's own test-only HTTP framer door reads its dial targets as URIs.
-http = { workspace = true }
-# The declared-secrets test reads the settings the kernel resolves.
-serde_json = { workspace = true }
-# The test caller binding the safe host binds instances with (`test_caller_binding`).
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# The plugin test facade (SDK-SAFE-TEST-HOST): R131's scan (`tests/abi_scan.rs`) and the safe test host.
-busbar-plugin-test = { workspace = true }
-
-[package.metadata.busbar.test-artifacts]
-cdylib = ["BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB"]
-manifest = ["BUSBAR_TEST_EXPORT_WEBHOOK_MANIFEST"]
-declares = ["BUSBAR_TEST_EXPORT_WEBHOOK_DECLARES"]
 [lints]
 workspace = true
