@@ -16,6 +16,8 @@ use admission_host::AdmissionHost;
 mod audit_fixes;
 #[path = "tests/delivery_equivalence.rs"]
 mod delivery_equivalence;
+#[path = "tests/migrate_home.rs"]
+mod migrate_home;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
