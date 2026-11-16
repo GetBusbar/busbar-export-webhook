@@ -58,9 +58,9 @@ large_futures = "deny"
 
 [workspace.dependencies]
 # TEMPORARY PIN (W1-P-EXPORT-WEBHOOK): core's min3/w1-a4 tip (kind!, plugin!, the stamp over A3's bridge, A1F, T1's harness). The integrator re-pins to dev once the W1 SDK/ABI packages merge.
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "cdc1927b632e7ce534c414786222d580121e3aee" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "171557250641acd373c51a997e745d5e5bd189e2" }
 # The plugin test facade (SDK safe test host): dev-dependency only (IF §15 rule 1b).
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "cdc1927b632e7ce534c414786222d580121e3aee" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "171557250641acd373c51a997e745d5e5bd189e2" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
