@@ -158,7 +158,7 @@ fn auth_of(h: Header) -> Auth {
 }
 
 impl Export for Webhook {
-    /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <delivery>-<i>` on every
+    /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <prefix>-<delivery>-<i>` on every
     /// one; `ACK{accepted}` for the prefix the receiver took. No own retry, no CUSTODY (a 2xx is ACCEPTED).
     async fn deliver(
         &self,
