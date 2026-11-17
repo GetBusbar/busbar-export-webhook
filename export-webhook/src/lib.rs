@@ -9,7 +9,8 @@
 //! timeout and the in-flight bound (`limits`), the egress and TLS judgement of the target, and the secret's
 //! custody. The sink states the one endpoint it will FETCH, POSTs each line of a `logs` batch as the compact JSON
 //! line it is, with `content-type: application/json`, the URL's userinfo as `Authorization: Basic` (the userinfo
-//! never rides in the URL), the instance's optional `auth_header`, and `Idempotency-Key: <delivery>-<line>`, and
+//! never rides in the URL), the instance's optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`
+//! (the prefix an HMAC keyed by the deployment id over the target URL), and
 //! answers how many lines (a prefix) the receiver took. A 2xx is the receiver's receipt (ACCEPTED, the default
 //! custody).
 //!

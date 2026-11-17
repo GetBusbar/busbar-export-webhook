@@ -50,9 +50,55 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
-/// The `Idempotency-Key` of line `i` of delivery `delivery`: `(delivery, i)` names the line across resends.
-pub fn idempotency_key(delivery: u64, i: u64) -> String {
-    format!("{delivery}-{i}")
+/// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
+pub const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+
+/// The `Idempotency-Key` of line `i` of delivery `delivery`: `<prefix hex>-<delivery hex>-<i>`. `(delivery, i)`
+/// names the line across resends; the prefix scopes it to one deployment and one destination.
+pub fn idempotency_key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+    use std::fmt::Write as _;
+    let mut key = String::with_capacity(32 + 1 + 16 + 1 + 20);
+    for byte in prefix {
+        let _ = write!(key, "{byte:02x}");
+    }
+    let _ = write!(key, "-{delivery:016x}-{i}");
+    key
+}
+
+/// The instance's key prefix: the first 16 bytes of `HMAC-SHA256(key = deployment id, data = KEY_DOMAIN 0x00
+/// url)`, `url` being the canonical target (DES-347 r3 §2, PM amendment B: scoped per destination, no ABI
+/// change). The deployment id is the HMAC key, so the header never reveals it and no receiver can join it with
+/// an opted-in `deployment_id` field. `mac` is the host's HMAC-SHA256.
+///
+/// While the deployment id is unreadable (boot steps 2a/2b, `--check-config`), the answer is F_BUSY with
+/// Retry-After 1 s, which charges no attempt; the sink never falls back to the bare `delivery` (§2.1).
+pub fn prefix_for(
+    deployment: Option<[u8; 16]>,
+    mac: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
+    url: &str,
+) -> Result<[u8; 16], Fail> {
+    let Some(deployment) = deployment else {
+        return Err(Fail::failed_because(
+            failed::F_BUSY,
+            "the request-log webhook waits for the deployment to be stamped",
+        )
+        .with_fact(fact::FACT_RETRY_AFTER_S, 1));
+    };
+    let mut scope = Vec::with_capacity(KEY_DOMAIN.len() + 1 + url.len());
+    scope.extend_from_slice(KEY_DOMAIN);
+    scope.push(0);
+    scope.extend_from_slice(url.as_bytes());
+    mac(&deployment, &scope)
+        .and_then(|mac| {
+            mac.get(..16)
+                .and_then(|head| <[u8; 16]>::try_from(head).ok())
+        })
+        .ok_or_else(|| {
+            Fail::failed_because(
+                failed::F_INTERNAL,
+                "the request-log webhook could not derive its delivery key",
+            )
+        })
 }
 
 /// What the receiver's answer means for one line.
