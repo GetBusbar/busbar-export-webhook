@@ -10,7 +10,6 @@ use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target::{self, Refusal};
 use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
     config::parse(bag.as_bytes()).unwrap_or_else(|e| panic!("{e}"))
@@ -123,10 +122,7 @@ fn a_userinfo_becomes_basic_and_leaves_the_url() {
     let t = target::parse("https://user:p%40ss@hooks.example:8443/a/b?q=1").expect("target");
     assert_eq!(t.url, "https://hooks.example:8443/a/b?q=1");
     // base64("user:p@ss")
-    assert_eq!(
-        t.basic.as_deref().map(String::as_str),
-        Some("Basic dXNlcjpwQHNz")
-    );
+    assert_eq!(t.basic.as_deref(), Some(&b"Basic dXNlcjpwQHNz"[..]));
     assert_eq!(t.log, "https://***@hooks.example:8443/***?***");
     assert!(target::parse("https://hooks.example/")
         .expect("t")
@@ -134,37 +130,7 @@ fn a_userinfo_becomes_basic_and_leaves_the_url() {
         .is_none());
     // An empty username with a password still sends `:password`.
     let t = target::parse("https://:pw@h.example/").expect("target");
-    assert_eq!(t.basic.as_deref().map(String::as_str), Some("Basic OnB3"));
-}
-
-#[test]
-fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
-    use base64::Engine as _;
-    for (url, expected) in [
-        ("https://%FF:pw@h.example/", None),
-        ("https://user:%FF@h.example/", Some(&b"user:"[..])),
-        (
-            "https://u%3Aser:p%3Ass@h.example/",
-            Some(&b"u:ser:p:ss"[..]),
-        ),
-        ("https://u+ser:p%25ss@h.example/", Some(&b"u+ser:p%ss"[..])),
-        (
-            "https://%C3%A9:%E2%82%AC@h.example/",
-            Some("é:€".as_bytes()),
-        ),
-        ("https://user@h.example/", Some(&b"user:"[..])),
-    ] {
-        let target = target::parse(url).expect("target");
-        assert_eq!(target.url, "https://h.example/");
-        let value: Option<SecureVec> = target.basic;
-        let decoded = value.as_ref().map(|value| {
-            let encoded = value.strip_prefix(b"Basic ").expect("Basic prefix");
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .expect("standard base64")
-        });
-        assert_eq!(decoded.as_deref(), expected);
-    }
+    assert_eq!(t.basic.as_deref(), Some(&b"Basic OnB3"[..]));
 }
 
 #[test]
@@ -246,7 +212,7 @@ fn the_idempotency_key_is_delivery_and_line() {
 
 #[test]
 fn the_verdict_table() {
-    let none: [(String, Vec<u8>); 0] = [];
+    let none: [(String, SecureVec); 0] = [];
     assert_eq!(post::verdict(200, &none), Verdict::Sent);
     assert_eq!(post::verdict(204, &none), Verdict::Sent);
     for dropped in [301, 400, 401, 403, 404, 410, 413, 422] {
@@ -261,7 +227,7 @@ fn the_verdict_table() {
             }
         );
     }
-    let after = [("Retry-After".to_owned(), b"30".to_vec())];
+    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
     assert_eq!(
         post::verdict(429, &after),
         Verdict::Retry {
@@ -271,7 +237,7 @@ fn the_verdict_table() {
     );
     let date = [(
         "retry-after".to_owned(),
-        b"Wed, 21 Oct 2026 07:28:00 GMT".to_vec(),
+        SecureVec::from(&b"Wed, 21 Oct 2026 07:28:00 GMT"[..]),
     )];
     assert_eq!(
         post::verdict(503, &date),

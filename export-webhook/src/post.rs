@@ -12,6 +12,7 @@ use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
 use busbar_plugin_abi::need::need::NeedErr;
 use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_abi::secure::SecureVec;
 
 /// BUSBAR-7070: the host refused the target.
 pub const DISABLED: u16 = 7070;
@@ -70,7 +71,7 @@ pub enum Verdict {
 }
 
 /// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
-pub fn retry_after(headers: &[(String, Vec<u8>)]) -> Option<u64> {
+pub fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     headers
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
@@ -78,7 +79,7 @@ pub fn retry_after(headers: &[(String, Vec<u8>)]) -> Option<u64> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-pub fn verdict(status: u16, headers: &[(String, Vec<u8>)]) -> Verdict {
+pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
     match status {
         200..=299 => Verdict::Sent,
         408 | 425 | 429 | 500..=599 => Verdict::Retry {

@@ -10,7 +10,7 @@ use busbar_plugin_abi::need::need::{self as step, Fetch};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
-use zeroize::Zeroizing;
+use busbar_plugin_abi::secure::SecureVec;
 
 use crate::config::{self, Header, Value};
 use crate::migrate::{self, Settled};
@@ -25,7 +25,7 @@ enum Source {
     /// The operator's secret reference: fetched per delivery, never held.
     Handle(SecretHandle),
     /// A 1.x literal (an unstamped boot, until core lifts it).
-    Literal(Zeroizing<String>),
+    Literal(SecureVec),
 }
 
 struct Auth {
@@ -48,7 +48,7 @@ fn config_refused(words: &'static str) -> Fail {
 
 impl Open for Webhook {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let bytes = Zeroizing::new(config.to_vec());
+        let bytes = SecureVec::from(config.to_vec());
         let parsed = config::parse(&bytes).map_err(config_refused)?;
         let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
         let limits = migrate::limits(&parsed).map_err(config_refused)?;
@@ -129,7 +129,7 @@ fn auth_of(h: Header) -> Auth {
         name: h.name.to_ascii_lowercase(),
         source: match h.value {
             Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
-            Value::Literal(l) => Source::Literal(Zeroizing::new(l)),
+            Value::Literal(l) => Source::Literal(SecureVec::from(l.into_bytes())),
         },
     }
 }
@@ -154,16 +154,16 @@ impl Export for Webhook {
         }
         let credential = match self.auth.as_ref().map(|a| &a.source) {
             Some(Source::Handle(handle)) => Some(step::secret(*handle).await?),
-            Some(Source::Literal(text)) => Some(Zeroizing::new(text.as_bytes().to_vec())),
+            Some(Source::Literal(text)) => Some(text.clone()),
             None => None,
         };
-        let batch = Zeroizing::new(batch.to_vec());
+        let batch = SecureVec::from(batch.to_vec());
         let (mut accepted, mut stop) = (0u64, None);
         for (i, line) in post::lines(&batch).enumerate() {
             let key = post::idempotency_key(delivery, i as u64);
             let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(4);
             if let Some(basic) = &self.target.basic {
-                headers.push(("authorization", basic.as_bytes()));
+                headers.push(("authorization", basic.as_slice()));
             }
             headers.push(("content-type", &b"application/json"[..]));
             if let (Some(a), Some(v)) = (&self.auth, &credential) {
