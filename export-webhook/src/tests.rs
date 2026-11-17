@@ -204,10 +204,93 @@ fn lines_skip_blanks_and_keep_order() {
     assert_eq!(post::lines(b"\n\n").count(), 0);
 }
 
+/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
+/// depends on every key and data byte, so distinct inputs give distinct prefixes here.
+fn mac(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
+    for (n, byte) in key.iter().chain([0xffu8].iter()).chain(data).enumerate() {
+        let lane = n % 4;
+        state[lane] = (state[lane] ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
+    }
+    Some(state.iter().flat_map(|s| s.to_be_bytes()).collect())
+}
+
+const DEPLOYMENT_A: [u8; 16] = *b"deployment-id-aa";
+const DEPLOYMENT_B: [u8; 16] = *b"deployment-id-bb";
+const URL_1: &str = "https://siem.example/ingest";
+const URL_2: &str = "https://backup.example/ingest";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// DES-347 r3 §2 with PM amendment B (2026-11-17): `Idempotency-Key` is
+/// `hex(trunc16(HMAC-SHA256(deployment_id, "busbar.export.idempotency.v1" 0x00 url)))-hex(delivery)-line`.
 #[test]
-fn the_idempotency_key_is_delivery_and_line() {
-    assert_eq!(post::idempotency_key(41, 0), "41-0");
-    assert_eq!(post::idempotency_key(u64::MAX, 7), "18446744073709551615-7");
+fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let mut scope = b"busbar.export.idempotency.v1\0".to_vec();
+    scope.extend_from_slice(URL_1.as_bytes());
+    let expected = mac(&DEPLOYMENT_A, &scope).unwrap();
+    assert_eq!(
+        prefix[..],
+        expected[..16],
+        "the prefix is the MAC's first 16 bytes"
+    );
+    assert_eq!(
+        post::idempotency_key(&prefix, 0x29, 0),
+        format!("{}-0000000000000029-0", hex(&prefix))
+    );
+    assert_eq!(
+        post::idempotency_key(&prefix, u64::MAX, 7),
+        format!("{}-ffffffffffffffff-7", hex(&prefix))
+    );
+}
+
+/// The same forced delivery id under two deployments, or two destinations, gives distinct keys.
+#[test]
+fn keys_are_scoped_by_deployment_and_destination() {
+    let key = |deployment, url| {
+        let prefix = post::prefix_for(Some(deployment), mac, url).unwrap();
+        post::idempotency_key(&prefix, 41, 0)
+    };
+    let a1 = key(DEPLOYMENT_A, URL_1);
+    assert_ne!(a1, key(DEPLOYMENT_B, URL_1), "two deployments");
+    assert_ne!(a1, key(DEPLOYMENT_A, URL_2), "two destinations");
+    assert_eq!(a1, key(DEPLOYMENT_A, URL_1), "stable for one instance");
+}
+
+/// The key never reveals the deployment id, as bytes or as hex.
+#[test]
+fn the_key_does_not_carry_the_deployment_id() {
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
+    let key = post::idempotency_key(&prefix, 41, 0);
+    assert!(!key.contains(&hex(&DEPLOYMENT_A)));
+    assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
+    assert!(!key.contains(std::str::from_utf8(&DEPLOYMENT_A).unwrap()));
+}
+
+/// §2.1: while the deployment id is unreadable, `deliver` answers F_BUSY with Retry-After 1 s and
+/// sends nothing; it never falls back to the bare delivery.
+#[test]
+fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
+    use busbar_plugin_abi::fail::{fact, failed};
+    let Err(fail) = post::prefix_for(None, |_, _| panic!("no MAC without an id"), URL_1) else {
+        panic!("no prefix without a deployment id");
+    };
+    assert_eq!(fail.code(), failed::F_BUSY);
+    assert_eq!(
+        fail.facts().collect::<Vec<_>>(),
+        [(fact::FACT_RETRY_AFTER_S, 1)]
+    );
+    assert!(!fail.text().contains("deployment-id"));
+}
+
+/// A failing host MAC refuses the delivery; it never sends an unscoped key.
+#[test]
+fn a_failed_mac_never_sends_an_unscoped_key() {
+    assert!(post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1).is_err());
 }
 
 #[test]
