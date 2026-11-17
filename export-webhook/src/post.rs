@@ -51,8 +51,19 @@ impl<'a> Iterator for Lines<'a> {
 }
 
 /// The `Idempotency-Key` of line `i` of delivery `delivery`: `(delivery, i)` names the line across resends.
-pub fn idempotency_key(delivery: u64, i: u64) -> String {
+pub fn idempotency_key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+    let _ = prefix;
     format!("{delivery}-{i}")
+}
+
+/// The instance's key prefix, or why `deliver` cannot send yet.
+pub fn prefix_for(
+    deployment: Option<[u8; 16]>,
+    mac: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
+    url: &str,
+) -> Result<[u8; 16], Fail> {
+    let _ = (deployment, mac, url);
+    Ok([0; 16])
 }
 
 /// What the receiver's answer means for one line.

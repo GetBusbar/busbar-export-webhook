@@ -5,7 +5,7 @@
 
 use busbar_plugin_abi::export::{self, Export};
 use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need::{self as step, Fetch};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
@@ -39,6 +39,8 @@ pub struct Webhook {
     target: Target,
     auth: Option<Auth>,
     settled: Settled,
+    /// The `Idempotency-Key` prefix, once the deployment id is readable.
+    prefix: std::sync::OnceLock<[u8; 16]>,
 }
 
 /// A refusal of the settings: the field is named, the value never.
@@ -87,6 +89,7 @@ impl Open for Webhook {
             target,
             auth: header.map(auth_of),
             settled,
+            prefix: std::sync::OnceLock::new(),
         })
     }
 
@@ -124,6 +127,26 @@ impl Open for Webhook {
     }
 }
 
+impl Webhook {
+    /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
+    /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
+    fn prefix(&self, h: &'static Host) -> Result<[u8; 16], Fail> {
+        if let Some(prefix) = self.prefix.get() {
+            return Ok(*prefix);
+        }
+        let prefix = post::prefix_for(
+            h.deployment_id().map(|id| id.0),
+            |key, data| {
+                h.hmac(Hash::Sha256, key, data)
+                    .ok()
+                    .map(|mac| mac.as_slice().to_vec())
+            },
+            &self.target.url,
+        )?;
+        Ok(*self.prefix.get_or_init(|| prefix))
+    }
+}
+
 fn auth_of(h: Header) -> Auth {
     Auth {
         name: h.name.to_ascii_lowercase(),
@@ -152,6 +175,7 @@ impl Export for Webhook {
                 "this sink carries only the logs stream",
             ));
         }
+        let prefix = self.prefix(h)?;
         let credential = match self.auth.as_ref().map(|a| &a.source) {
             Some(Source::Handle(handle)) => Some(step::secret(*handle).await?),
             Some(Source::Literal(text)) => Some(text.clone()),
@@ -160,7 +184,7 @@ impl Export for Webhook {
         let batch = SecureVec::from(batch.to_vec());
         let (mut accepted, mut stop) = (0u64, None);
         for (i, line) in post::lines(&batch).enumerate() {
-            let key = post::idempotency_key(delivery, i as u64);
+            let key = post::idempotency_key(&prefix, delivery, i as u64);
             let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(4);
             if let Some(basic) = &self.target.basic {
                 headers.push(("authorization", basic.as_slice()));
