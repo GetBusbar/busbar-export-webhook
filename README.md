@@ -18,8 +18,11 @@ batching, the delivery's identity, the retry schedule and breaker, the per-deliv
 (`limits`), the egress and TLS judgement of the target, and the secret's custody.
 
 For each line the plugin sends `content-type: application/json`, the URL's userinfo as `Authorization: Basic`
-(a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <delivery>-<line>`, where
-`delivery` is core's id for the line set (a resend keeps it) and `<line>` is the line's index in it. It answers
+(a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`.
+`<prefix>` is 32 hex digits of HMAC-SHA256 keyed by the deployment id over the target URL: it scopes the key to one
+deployment and one destination and never reveals the id. `<delivery>` is core's id for the line set in 16 hex digits
+(a resend keeps it), and `<line>` is the line's index in it. Until the deployment is stamped (during boot, and under
+`--check-config`) the sink answers busy with Retry-After 1 s and sends nothing. It answers
 `ACK{accepted}`, the prefix the receiver took; a 2xx is the receiver's receipt (custody ACCEPTED, the default).
 
 - A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. Core resends the rest under
