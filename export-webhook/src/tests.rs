@@ -204,6 +204,26 @@ fn lines_skip_blanks_and_keep_order() {
     assert_eq!(post::lines(b"\n\n").count(), 0);
 }
 
+/// PIN, written before the batch is read as records: the lines of a batch of three records with no newline in
+/// a value, and the `Idempotency-Key` each line is posted under. The same constants must hold after the change.
+const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
+
+#[test]
+fn pinned_lines_and_keys_of_a_clean_batch() {
+    let batch = PINNED_LINES.join(&b'\n');
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let posted: Vec<(String, &[u8])> = post::lines(&batch)
+        .enumerate()
+        .map(|(i, line)| (post::idempotency_key(&prefix, 0x29, i as u64), line))
+        .collect();
+    let want: Vec<(String, &[u8])> = PINNED_LINES
+        .iter()
+        .enumerate()
+        .map(|(i, line)| (format!("{}-0000000000000029-{i}", hex(&prefix)), *line))
+        .collect();
+    assert_eq!(posted, want);
+}
+
 /// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
 /// depends on every key and data byte, so distinct inputs give distinct prefixes here.
 fn mac(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
