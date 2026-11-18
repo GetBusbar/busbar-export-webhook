@@ -221,7 +221,8 @@ fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, post::Unreadable> {
 
 #[test]
 fn records_keep_order_and_an_empty_batch_has_none() {
-    let all = read_lines(&records(&[b"a", b"", b"bb", b"ccc"])).expect("records");
+    let batch = records(&[b"a", b"", b"bb", b"ccc"]);
+    let all = read_lines(&batch).expect("records");
     assert_eq!(all, [&b"a"[..], b"", b"bb", b"ccc"]);
     assert!(read_lines(b"").expect("empty").is_empty());
 }
