@@ -181,10 +181,31 @@ impl Export for Webhook {
             Some(Source::Literal(text)) => Some(text.clone()),
             None => None,
         };
-        let batch = SecureVec::from(batch.to_vec());
+        batch.with(post::check).map_err(post::Unreadable::fail)?;
         let (mut accepted, mut stop) = (0u64, None);
-        for (i, line) in post::lines(&batch).enumerate() {
-            let key = post::idempotency_key(&prefix, delivery, i as u64);
+        let (mut at, mut i) = (0usize, 0u64);
+        while let Some(record) = batch
+            .with(|bytes| post::line_at(bytes, at))
+            .map_err(post::Unreadable::fail)?
+        {
+            at = record.next;
+            let n = i;
+            i += 1;
+            // The batch is read in place; only this one record's body is held across the POST's await (a
+            // `ChainBytes` read is a synchronous closure, so no view of it can outlive it), and it is released
+            // with the line.
+            let line = SecureVec::from(batch.with(|bytes| {
+                bytes
+                    .get(record.body.clone())
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default()
+            }));
+            if line.is_empty() {
+                // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
+                accepted += 1;
+                continue;
+            }
+            let key = post::idempotency_key(&prefix, delivery, n);
             let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(4);
             if let Some(basic) = &self.target.basic {
                 headers.push(("authorization", basic.as_slice()));
@@ -198,7 +219,7 @@ impl Export for Webhook {
                 method: "POST",
                 url: &self.target.url,
                 headers: &headers,
-                body: line,
+                body: line.as_slice(),
                 max_body: post::RESPONSE_CAP,
                 trust: TrustHandle::NONE,
                 cert: None,
