@@ -11,8 +11,9 @@
 use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
 use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_abi::records::{record_size, tag, RecHead, Records, Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
+use std::ops::Range;
 
 /// BUSBAR-7070: the host refused the target.
 const DISABLED: u16 = 7070;
@@ -26,28 +27,68 @@ pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 /// The most of a receiver's answer body the sink reads (it reads none of it; the cap bounds what the host holds).
 pub const RESPONSE_CAP: u64 = 4096;
 
-/// The non-empty lines of a batch, in order, each newline found with SIMD.
-pub struct Lines<'a> {
-    rest: &'a [u8],
+/// Why a delivered batch cannot be read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unreadable {
+    /// A record head or body that does not lie inside the batch.
+    Framing,
+    /// A record that is not generic `TEXT` (the tag is given).
+    Tag(u16),
 }
 
-pub fn lines(batch: &[u8]) -> Lines<'_> {
-    Lines { rest: batch }
-}
-
-impl<'a> Iterator for Lines<'a> {
-    type Item = &'a [u8];
-    fn next(&mut self) -> Option<&'a [u8]> {
-        while !self.rest.is_empty() {
-            let end = memchr::memchr(b'\n', self.rest).unwrap_or(self.rest.len());
-            let line = &self.rest[..end];
-            self.rest = self.rest.get(end + 1..).unwrap_or(&[]);
-            if !line.is_empty() {
-                return Some(line);
-            }
+impl Unreadable {
+    /// The refusal `deliver` answers: the batch is the host's, and nothing of it was POSTed.
+    pub fn fail(self) -> Fail {
+        match self {
+            Unreadable::Framing => Fail::refused_because(
+                refused::R_INVALID,
+                "a delivered batch is one TEXT record per line; its records do not frame",
+            ),
+            Unreadable::Tag(found) => Fail::refused_because(
+                refused::R_INVALID,
+                format!(
+                    "a delivered batch is one TEXT record per line; found record tag {found:#06x}"
+                ),
+            ),
         }
-        None
     }
+}
+
+/// One record of a delivered batch: where its body lies in the batch bytes, and where the next record starts.
+pub struct Line {
+    pub body: Range<usize>,
+    pub next: usize,
+}
+
+/// The record at byte `at` of a delivered batch (one generic `TEXT` record per line, the body exactly the line:
+/// busbar-ports `codec::export`, ruling p3-1), read in place: nothing is copied, a line holding a newline byte is
+/// still the one record. `None` at the end.
+pub fn line_at(batch: &[u8], at: usize) -> Result<Option<Line>, Unreadable> {
+    let Some(rest) = batch.get(at..) else {
+        return Err(Unreadable::Framing);
+    };
+    let Some(read) = Records::new(rest).next_rec() else {
+        return Ok(None);
+    };
+    let record = read.map_err(|_| Unreadable::Framing)?;
+    if record.tag != tag::TEXT {
+        return Err(Unreadable::Tag(record.tag));
+    }
+    let size = record_size(record.body.len()).ok_or(Unreadable::Framing)?;
+    let start = at + size_of::<RecHead>();
+    Ok(Some(Line {
+        body: start..start + record.body.len(),
+        next: at + size,
+    }))
+}
+
+/// A batch with any record that is not one `TEXT` record is refused whole, before a line is POSTed.
+pub fn check(batch: &[u8]) -> Result<(), Unreadable> {
+    let mut at = 0;
+    while let Some(line) = line_at(batch, at)? {
+        at = line.next;
+    }
+    Ok(())
 }
 
 /// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).

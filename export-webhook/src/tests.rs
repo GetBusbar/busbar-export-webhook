@@ -196,23 +196,66 @@ fn log_names_hide_the_path_query_and_userinfo() {
     assert_eq!(target::masked("jdbc:secret"), "***");
 }
 
-#[test]
-fn lines_skip_blanks_and_keep_order() {
-    let all: Vec<&[u8]> = post::lines(b"a\n\nbb\nccc").collect();
-    assert_eq!(all, [&b"a"[..], b"bb", b"ccc"]);
-    assert_eq!(post::lines(b"").count(), 0);
-    assert_eq!(post::lines(b"\n\n").count(), 0);
+/// A delivered batch as the host writes it: one generic `TEXT` record per line, the body exactly the line.
+fn records(lines: &[&[u8]]) -> Vec<u8> {
+    let mut batch = Vec::new();
+    for line in lines {
+        batch.extend_from_slice(&1u16.to_le_bytes());
+        batch.extend_from_slice(&[0, 0]);
+        batch.extend_from_slice(&(line.len() as u32).to_le_bytes());
+        batch.extend_from_slice(line);
+        batch.resize(batch.len().next_multiple_of(8), 0);
+    }
+    batch
 }
 
-/// PIN, written before the batch is read as records: the lines of a batch of three records with no newline in
-/// a value, and the `Idempotency-Key` each line is posted under. The same constants must hold after the change.
+/// Every record's body, read in place.
+fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, post::Unreadable> {
+    let (mut at, mut all) = (0, Vec::new());
+    while let Some(line) = post::line_at(batch, at)? {
+        all.push(&batch[line.body]);
+        at = line.next;
+    }
+    Ok(all)
+}
+
+#[test]
+fn records_keep_order_and_an_empty_batch_has_none() {
+    let all = read_lines(&records(&[b"a", b"", b"bb", b"ccc"])).expect("records");
+    assert_eq!(all, [&b"a"[..], b"", b"bb", b"ccc"]);
+    assert!(read_lines(b"").expect("empty").is_empty());
+}
+
+/// A newline byte in a value does not end the line: the record is the line.
+#[test]
+fn a_newline_inside_a_record_is_not_a_line_break() {
+    let lines: [&[u8]; 2] = [b"{\"m\":\"a\nb\"}", b"\n\n"];
+    assert_eq!(read_lines(&records(&lines)).expect("records"), lines);
+}
+
+#[test]
+fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
+    let mut other = records(&[b"x"]);
+    other[0] = 2; // generic FAIL, not TEXT
+    assert_eq!(post::check(&other), Err(post::Unreadable::Tag(2)));
+    let mut batch = records(&[b"one", b"two"]);
+    batch.truncate(batch.len() - 1);
+    assert_eq!(post::check(&batch), Err(post::Unreadable::Framing));
+    assert_eq!(post::check(&records(&[b"one", b"two"])), Ok(()));
+}
+
+/// PIN, written before the batch was read as records (then over `post::lines` of the newline-joined text): the
+/// lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is posted
+/// under. The same constants hold now.
 const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
 
 #[test]
 fn pinned_lines_and_keys_of_a_clean_batch() {
-    let batch = PINNED_LINES.join(&b'\n');
+    let batch = records(&PINNED_LINES);
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
-    let posted: Vec<(String, &[u8])> = post::lines(&batch)
+    let posted: Vec<(String, &[u8])> = read_lines(&batch)
+        .expect("records")
+        .into_iter()
         .enumerate()
         .map(|(i, line)| (post::idempotency_key(&prefix, 0x29, i as u64), line))
         .collect();
