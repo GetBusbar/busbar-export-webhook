@@ -15,7 +15,7 @@ use busbar_plugin_abi::records::{Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
 
 /// BUSBAR-7070: the host refused the target.
-pub const DISABLED: u16 = 7070;
+const DISABLED: u16 = 7070;
 /// BUSBAR-7071: a line was dropped (the receiver answered a status that will not pass).
 pub const NON_2XX: u16 = 7071;
 /// BUSBAR-7072: a transport failure.
@@ -51,7 +51,7 @@ impl<'a> Iterator for Lines<'a> {
 }
 
 /// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
-pub const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
 
 /// The `Idempotency-Key` of line `i` of delivery `delivery`: `<prefix hex>-<delivery hex>-<i>`. `(delivery, i)`
 /// names the line across resends; the prefix scopes it to one deployment and one destination.
@@ -117,7 +117,7 @@ pub enum Verdict {
 }
 
 /// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
-pub fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
+fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     headers
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
