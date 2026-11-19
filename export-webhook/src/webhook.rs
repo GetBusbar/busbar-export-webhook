@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
 use std::fmt::Write as _;
 
-use crate::config::{self, Header, Value};
+use crate::config::{self, Header, Parsed, Value};
 use crate::migrate::{self, Settled};
 use crate::post::{self, Verdict};
 use crate::target::{self, Target};
@@ -49,27 +49,31 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
+/// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
+fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
+    let parsed = config::parse(config).map_err(config_refused)?;
+    let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
+    let limits = migrate::limits(&parsed).map_err(config_refused)?;
+    Ok((parsed, target, limits))
+}
+
 impl Open for Webhook {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let bytes = SecureVec::from(config.to_vec());
-        let parsed = config::parse(&bytes).map_err(config_refused)?;
-        let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
-        let limits = migrate::limits(&parsed).map_err(config_refused)?;
+        let (parsed, target, limits) = config.with(read)?;
         if parsed.max_inflight == Some(0) {
             h.log(
                 level::INFO,
                 "changed settings.max_inflight_deliveries: 0 -> 1 (the historical effective per-instance limit)",
             );
         }
-        let mut header = parsed.header.clone();
+        let mut header = parsed.header;
         let mut dropped = false;
         if let Some(hd) = &header {
             let value = match &hd.value {
                 Value::Secret(s) => Some(step::secret(SecretHandle(s.n)).await?),
                 Value::Literal(_) => None,
             };
-            let known = value.as_ref().map(|v| v.as_slice());
-            if let Some(why) = config::unbuildable(hd, known) {
+            if let Some(why) = config::unbuildable(hd, value.as_deref()) {
                 if !parsed.older {
                     return Err(config_refused(why.words()));
                 }
@@ -101,20 +105,18 @@ impl Open for Webhook {
     /// DRY_RUN: the shapes `open` accepts, judged without a Need (a secret's bytes are not read), and the one
     /// endpoint every delivery will FETCH.
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        let parsed = config::parse(config).map_err(config_refused)?;
-        let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
-        migrate::limits(&parsed).map_err(config_refused)?;
-        if let Some(why) = parsed
+        let (parsed, target, _) = read(config)?;
+        let unbuildable = parsed
             .header
             .as_ref()
-            .and_then(|hd| config::unbuildable(hd, None))
-        {
-            if !parsed.older {
-                return Err(config_refused(why.words()));
+            .and_then(|hd| config::unbuildable(hd, None));
+        match unbuildable {
+            Some(why) if !parsed.older => Err(config_refused(why.words())),
+            _ => {
+                ends.fetch(&target.url, egress::OPEN_WEB);
+                Ok(())
             }
         }
-        ends.fetch(&target.url, egress::OPEN_WEB);
-        Ok(())
     }
 
     fn describe(d: &mut Describe<'_>) {
@@ -148,9 +150,10 @@ impl Webhook {
     }
 }
 
-fn auth_of(h: Header) -> Auth {
+fn auth_of(mut h: Header) -> Auth {
+    h.name.make_ascii_lowercase();
     Auth {
-        name: h.name.to_ascii_lowercase(),
+        name: h.name,
         source: match h.value {
             Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
             Value::Literal(l) => Source::Literal(SecureVec::from(l.into_bytes())),
