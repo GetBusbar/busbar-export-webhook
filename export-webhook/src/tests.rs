@@ -61,12 +61,12 @@ fn canonical_keeps_url_and_header_and_drops_the_rest() {
     );
     let bag = config::canonical(&p.url, p.header.as_ref());
     assert_eq!(
-        String::from_utf8(bag).expect("utf8"),
+        std::str::from_utf8(&bag).expect("utf8"),
         r#"{"url":"https://h.example","auth_header":{"name":"X-Key","value":{"$secret":3}}}"#
     );
     assert_eq!(
-        config::canonical("https://h.example", None),
-        br#"{"url":"https://h.example"}"#
+        config::canonical("https://h.example", None).as_slice(),
+        &br#"{"url":"https://h.example"}"#[..]
     );
 }
 
@@ -107,13 +107,10 @@ fn headers_that_cannot_be_sent_are_named() {
         None
     );
     // A handle's bytes are judged only once known.
-    let handle = Value::Secret(config::Handle { n: 1 });
+    let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
+    assert_eq!(config::unbuildable(&handle(), None), None);
     assert_eq!(
-        config::unbuildable(&header("X-Key", handle.clone()), None),
-        None
-    );
-    assert_eq!(
-        config::unbuildable(&header("X-Key", handle), Some(b"a\x7fb")),
+        config::unbuildable(&handle(), Some(b"a\x7fb")),
         Some(Unbuildable::NotHttp)
     );
 }
