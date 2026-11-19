@@ -11,8 +11,9 @@ use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
+use std::fmt::Write as _;
 
-use crate::config::{self, Header, Value};
+use crate::config::{self, Header, Parsed, Value};
 use crate::migrate::{self, Settled};
 use crate::post::{self, Verdict};
 use crate::target::{self, Target};
@@ -48,29 +49,33 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
+/// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
+fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
+    let parsed = config::parse(config).map_err(config_refused)?;
+    let target = target::parse(&parsed.url).map_err(config_refused)?;
+    let limits = migrate::limits(&parsed).map_err(config_refused)?;
+    Ok((parsed, target, limits))
+}
+
 impl Open for Webhook {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let bytes = SecureVec::from(config.to_vec());
-        let parsed = config::parse(&bytes).map_err(config_refused)?;
-        let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
-        let limits = migrate::limits(&parsed).map_err(config_refused)?;
+        let (parsed, target, limits) = config.with(read)?;
         if parsed.max_inflight == Some(0) {
             h.log(
                 level::INFO,
                 "changed settings.max_inflight_deliveries: 0 -> 1 (the historical effective per-instance limit)",
             );
         }
-        let mut header = parsed.header.clone();
+        let mut header = parsed.header;
         let mut dropped = false;
         if let Some(hd) = &header {
             let value = match &hd.value {
                 Value::Secret(s) => Some(step::secret(SecretHandle(s.n)).await?),
                 Value::Literal(_) => None,
             };
-            let known = value.as_ref().map(|v| v.as_slice());
-            if let Some(why) = config::unbuildable(hd, known) {
+            if let Some(why) = config::unbuildable(hd, value.as_deref()) {
                 if !parsed.older {
-                    return Err(config_refused(why.words()));
+                    return Err(config_refused(why));
                 }
                 // 1.5.5 left such a header out and POSTed the line without it; the older bag keeps that.
                 h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
@@ -100,20 +105,18 @@ impl Open for Webhook {
     /// DRY_RUN: the shapes `open` accepts, judged without a Need (a secret's bytes are not read), and the one
     /// endpoint every delivery will FETCH.
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        let parsed = config::parse(config).map_err(config_refused)?;
-        let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
-        migrate::limits(&parsed).map_err(config_refused)?;
-        if let Some(why) = parsed
+        let (parsed, target, _) = read(config)?;
+        let unbuildable = parsed
             .header
             .as_ref()
-            .and_then(|hd| config::unbuildable(hd, None))
-        {
-            if !parsed.older {
-                return Err(config_refused(why.words()));
+            .and_then(|hd| config::unbuildable(hd, None));
+        match unbuildable {
+            Some(why) if !parsed.older => Err(config_refused(why)),
+            _ => {
+                ends.fetch(&target.url, egress::OPEN_WEB);
+                Ok(())
             }
         }
-        ends.fetch(&target.url, egress::OPEN_WEB);
-        Ok(())
     }
 
     fn describe(d: &mut Describe<'_>) {
@@ -147,9 +150,10 @@ impl Webhook {
     }
 }
 
-fn auth_of(h: Header) -> Auth {
+fn auth_of(mut h: Header) -> Auth {
+    h.name.make_ascii_lowercase();
     Auth {
-        name: h.name.to_ascii_lowercase(),
+        name: h.name,
         source: match h.value {
             Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
             Value::Literal(l) => Source::Literal(SecureVec::from(l.into_bytes())),
@@ -165,40 +169,72 @@ impl Export for Webhook {
         h: &'static Host,
         stream: u32,
         delivery: u64,
-        attempt: u32,
+        _attempt: u32,
         batch: ChainBytes,
     ) -> Result<Reply, Fail> {
-        let _ = attempt;
         if stream != export::STREAM_LOGS {
             return Err(Fail::refused_because(
                 refused::R_INVALID,
                 "this sink carries only the logs stream",
             ));
         }
-        let prefix = self.prefix(h)?;
-        let credential = match self.auth.as_ref().map(|a| &a.source) {
-            Some(Source::Handle(handle)) => Some(step::secret(*handle).await?),
-            Some(Source::Literal(text)) => Some(text.clone()),
+        let mut key = post::key_stem(&self.prefix(h)?, delivery);
+        let stem = key.len();
+        let fetched;
+        let auth = match &self.auth {
+            Some(Auth { name, source }) => Some((
+                name.as_str(),
+                match source {
+                    Source::Handle(handle) => {
+                        fetched = step::secret(*handle).await?;
+                        fetched.as_slice()
+                    }
+                    Source::Literal(text) => text.as_slice(),
+                },
+            )),
             None => None,
         };
-        let batch = SecureVec::from(batch.to_vec());
-        let (mut accepted, mut stop) = (0u64, None);
-        for (i, line) in post::lines(&batch).enumerate() {
-            let key = post::idempotency_key(&prefix, delivery, i as u64);
-            let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(4);
-            if let Some(basic) = &self.target.basic {
-                headers.push(("authorization", basic.as_slice()));
+        // The fields every line's request states, in the order they go out; the line's own key follows them.
+        let mut fixed = [("", &b""[..]); 4];
+        let mut stated = 0;
+        for field in [
+            self.target.basic.as_deref().map(|v| ("authorization", v)),
+            Some(("content-type", &b"application/json"[..])),
+            auth,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fixed[stated] = field;
+            stated += 1;
+        }
+        batch.with(post::check)?;
+        let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        for i in 0u64.. {
+            // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
+            // one line a POST's await needs is copied into custody here and wiped when that POST is answered.
+            let Some((line, next)) = batch.with(|bytes| {
+                post::line_at(bytes, at)
+                    .map(|line| line.map(|(body, next)| (SecureVec::from(body), next)))
+            })?
+            else {
+                break;
+            };
+            at = next;
+            if line.is_empty() {
+                // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
+                accepted += 1;
+                continue;
             }
-            headers.push(("content-type", &b"application/json"[..]));
-            if let (Some(a), Some(v)) = (&self.auth, &credential) {
-                headers.push((a.name.as_str(), v.as_slice()));
-            }
-            headers.push(("idempotency-key", key.as_bytes()));
+            key.truncate(stem);
+            let _ = write!(key, "{i}");
+            let mut headers = fixed;
+            headers[stated] = ("idempotency-key", key.as_bytes());
             let request = Fetch {
                 method: "POST",
                 url: &self.target.url,
-                headers: &headers,
-                body: line,
+                headers: &headers[..=stated],
+                body: &line,
                 max_body: post::RESPONSE_CAP,
                 trust: TrustHandle::NONE,
                 cert: None,

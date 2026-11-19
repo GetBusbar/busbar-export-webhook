@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! What the sink POSTs for a delivered batch, through the SDK's safe test host. The host hands a batch as one
+//! generic TEXT record per line (busbar-ports `codec::export::encode_batch`; ruling p3-1), so these tests give
+//! `deliver` its lines the way the pump does and read each outgoing request off the scripted FETCH.
+//!
+//! The expected requests are constants: the bytes a line makes on the wire, whatever carries it in.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use busbar_export_webhook::PLUGIN;
+use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
+use busbar_plugin_test::suites::harness::Harness;
+use busbar_plugin_test::CallCx;
+
+/// The operator's URL: userinfo (it leaves the URL as `Authorization: Basic`), a path and a query.
+const OPERATOR_URL: &str = "https://user:p%40ss@hooks.example/ingest?k=1";
+/// What the sink POSTs to.
+const POSTED_URL: &str = "https://hooks.example/ingest?k=1";
+const DEPLOYMENT: [u8; 16] = *b"export-webhook-1";
+/// `hex(HMAC-SHA256(DEPLOYMENT, "busbar.export.idempotency.v1" 0x00 POSTED_URL)[..16])`, computed with openssl.
+const PREFIX: &str = "b2bd7dc5201450c9ae1bcb8a11e942f2";
+const DELIVERY: u64 = 0x29;
+const STREAM_LOGS: u32 = 1;
+
+/// One request as the host saw it.
+#[derive(Debug, PartialEq, Eq)]
+struct Posted {
+    method: String,
+    url: String,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
+}
+
+fn read(request: FetchNeed<'_>) -> Posted {
+    Posted {
+        method: request.method.to_owned(),
+        url: request.url.to_owned(),
+        headers: request
+            .headers
+            .map(|rec| {
+                let (name, value) = rec.expect("a header record").pair().expect("a pair");
+                (name.to_owned(), value.to_vec())
+            })
+            .collect(),
+        body: request.body.to_vec(),
+    }
+}
+
+/// The request line `i` of the delivery makes: what is constant about every request, and its own key and body.
+fn expected(i: usize, body: &[u8]) -> Posted {
+    let h = |name: &str, value: &[u8]| (name.to_owned(), value.to_vec());
+    Posted {
+        method: "POST".to_owned(),
+        url: POSTED_URL.to_owned(),
+        headers: vec![
+            h("authorization", b"Basic dXNlcjpwQHNz"),
+            h("content-type", b"application/json"),
+            h("x-api-key", b"tok-123"),
+            h(
+                "idempotency-key",
+                format!("{PREFIX}-0000000000000029-{i}").as_bytes(),
+            ),
+        ],
+        body: body.to_vec(),
+    }
+}
+
+fn operator() -> Vec<u8> {
+    format!(
+        r#"{{"url":"{OPERATOR_URL}","auth_header":{{"name":"X-Api-Key","value":{{"env":"WEBHOOK_KEY"}}}}}}"#
+    )
+    .into_bytes()
+}
+
+fn cx() -> CallCx {
+    CallCx {
+        request_id: DELIVERY,
+        deadline: Instant::now() + Duration::from_secs(30),
+        stack: Default::default(),
+    }
+}
+
+/// The request line `at` of `lines` makes: lines before it are answered 200, the one at `at` is held at its
+/// FETCH and read there.
+fn request_of(lines: &[&[u8]], at: usize) -> Posted {
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    for _ in 0..at {
+        needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&seen);
+    let parked = needs.park_fetch("POST", POSTED_URL, move |request| {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read(request));
+    });
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    h.cancel_at_fetch(&parked, port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, lines));
+    let got = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+    got.expect("the FETCH was reached")
+}
+
+/// PIN: a batch of several records with no newline in a value makes exactly these requests, one per record, in
+/// order, each under its own `Idempotency-Key`.
+#[test]
+fn records_without_a_newline_post_these_exact_requests() {
+    let lines: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
+    for (at, line) in lines.iter().enumerate() {
+        assert_eq!(request_of(&lines, at), expected(at, line), "record {at}");
+    }
+}
+
+/// A newline byte inside a record's value is part of that one record: it is POSTed whole, as one request, and
+/// the record after it keeps its own index.
+#[test]
+fn a_newline_inside_a_value_does_not_split_the_record() {
+    let lines: [&[u8]; 3] = [
+        b"{\"msg\":\"first\nsecond\"}",
+        b"{\"msg\":\"\n\n\"}",
+        br#"{"n":3}"#,
+    ];
+    for (at, line) in lines.iter().enumerate() {
+        assert_eq!(request_of(&lines, at), expected(at, line), "record {at}");
+    }
+}
+
+/// All three records, each answered 200, are accepted: three records is three lines, not more.
+#[test]
+fn records_with_newlines_are_accepted_as_that_many_lines() {
+    let lines: [&[u8]; 3] = [b"{\"m\":\"a\nb\"}", b"{\"m\":\"c\nd\ne\"}", br#"{"n":3}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    for _ in 0..3 {
+        needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    }
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    let text = format!("{:?}", answer.expect("delivered"));
+    assert!(text.contains("accepted: 3"), "{text}");
+    assert_eq!(h.seen().len(), 3, "one FETCH per record");
+}

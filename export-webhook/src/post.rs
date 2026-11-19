@@ -11,11 +11,11 @@
 use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
 use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_plugin_abi::secure::SecureVec;
 
 /// BUSBAR-7070: the host refused the target.
-pub const DISABLED: u16 = 7070;
+const DISABLED: u16 = 7070;
 /// BUSBAR-7071: a line was dropped (the receiver answered a status that will not pass).
 pub const NON_2XX: u16 = 7071;
 /// BUSBAR-7072: a transport failure.
@@ -26,42 +26,53 @@ pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 /// The most of a receiver's answer body the sink reads (it reads none of it; the cap bounds what the host holds).
 pub const RESPONSE_CAP: u64 = 4096;
 
-/// The non-empty lines of a batch, in order, each newline found with SIMD.
-pub struct Lines<'a> {
-    rest: &'a [u8],
-}
-
-pub fn lines(batch: &[u8]) -> Lines<'_> {
-    Lines { rest: batch }
-}
-
-impl<'a> Iterator for Lines<'a> {
-    type Item = &'a [u8];
-    fn next(&mut self) -> Option<&'a [u8]> {
-        while !self.rest.is_empty() {
-            let end = memchr::memchr(b'\n', self.rest).unwrap_or(self.rest.len());
-            let line = &self.rest[..end];
-            self.rest = self.rest.get(end + 1..).unwrap_or(&[]);
-            if !line.is_empty() {
-                return Some(line);
-            }
+/// The record at byte `at` of a delivered batch, in place: its body, which is exactly one line (a newline byte in
+/// it is part of the line), and where the next record starts. `None` at the end. The host writes one generic
+/// `TEXT` record per line (busbar-ports `codec::export`, ruling p3-1); a batch that holds anything else is the
+/// host's defect and is refused.
+pub fn line_at(batch: &[u8], at: usize) -> Result<Option<(&[u8], usize)>, Fail> {
+    let mut records = Records::new(batch.get(at..).unwrap_or_default());
+    match records.next_rec() {
+        None => Ok(None),
+        Some(Ok(record)) if record.tag == tag::TEXT => {
+            Ok(Some((record.body, batch.len() - records.rest().len())))
         }
-        None
+        Some(Ok(record)) => Err(Fail::refused_because(
+            refused::R_INVALID,
+            format!(
+                "a delivered batch is one TEXT record per line; found record tag {:#06x}",
+                record.tag
+            ),
+        )),
+        Some(Err(_)) => Err(Fail::refused_because(
+            refused::R_INVALID,
+            "a delivered batch is one TEXT record per line; its records do not frame",
+        )),
     }
 }
 
-/// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
-pub const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+/// A batch that cannot be read to its end is refused whole, before a line of it is POSTed.
+pub fn check(batch: &[u8]) -> Result<(), Fail> {
+    let mut at = 0;
+    while let Some((_, next)) = line_at(batch, at)? {
+        at = next;
+    }
+    Ok(())
+}
 
-/// The `Idempotency-Key` of line `i` of delivery `delivery`: `<prefix hex>-<delivery hex>-<i>`. `(delivery, i)`
-/// names the line across resends; the prefix scopes it to one deployment and one destination.
-pub fn idempotency_key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+/// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
+const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+
+/// The `Idempotency-Key` of every line of delivery `delivery`, up to the line's index: `<prefix hex>-<delivery
+/// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` names the line across resends; the
+/// prefix scopes it to one deployment and one destination.
+pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(32 + 1 + 16 + 1 + 20);
     for byte in prefix {
         let _ = write!(key, "{byte:02x}");
     }
-    let _ = write!(key, "-{delivery:016x}-{i}");
+    let _ = write!(key, "-{delivery:016x}-");
     key
 }
 
@@ -117,7 +128,7 @@ pub enum Verdict {
 }
 
 /// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
-pub fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
+fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     headers
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
@@ -190,7 +201,7 @@ pub fn answer(accepted: u64, stop: Option<Fail>) -> Result<Reply, Fail> {
             return Err(fail);
         }
     }
-    let mut reply = Reply::with_capacity(24);
+    let mut reply = Reply::with_capacity(16);
     reply.put_pod(export::tag::ACK, &Ack { accepted })?;
     Ok(reply)
 }

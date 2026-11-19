@@ -5,10 +5,11 @@
 //! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
 //! answer) runs through the SDK's safe test host in `tests/`.
 
-use crate::config::{self, Header, Unbuildable, Value};
+use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
-use crate::target::{self, Refusal};
+use crate::target;
+use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
@@ -60,12 +61,12 @@ fn canonical_keeps_url_and_header_and_drops_the_rest() {
     );
     let bag = config::canonical(&p.url, p.header.as_ref());
     assert_eq!(
-        String::from_utf8(bag).expect("utf8"),
+        std::str::from_utf8(&bag).expect("utf8"),
         r#"{"url":"https://h.example","auth_header":{"name":"X-Key","value":{"$secret":3}}}"#
     );
     assert_eq!(
-        config::canonical("https://h.example", None),
-        br#"{"url":"https://h.example"}"#
+        config::canonical("https://h.example", None).as_slice(),
+        &br#"{"url":"https://h.example"}"#[..]
     );
 }
 
@@ -87,33 +88,30 @@ fn headers_that_cannot_be_sent_are_named() {
     ] {
         assert_eq!(
             config::unbuildable(&header(framing, lit("v")), None),
-            Some(Unbuildable::Framing)
+            Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
             config::unbuildable(&header(name, lit("v")), None),
-            Some(Unbuildable::NotHttp),
+            Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
         config::unbuildable(&header("X-Key", lit("a\nb")), None),
-        Some(Unbuildable::NotHttp)
+        Some(config::NOT_HTTP)
     );
     assert_eq!(
         config::unbuildable(&header("X-Key", lit("a\tb c")), None),
         None
     );
     // A handle's bytes are judged only once known.
-    let handle = Value::Secret(config::Handle { n: 1 });
+    let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
+    assert_eq!(config::unbuildable(&handle(), None), None);
     assert_eq!(
-        config::unbuildable(&header("X-Key", handle.clone()), None),
-        None
-    );
-    assert_eq!(
-        config::unbuildable(&header("X-Key", handle), Some(b"a\x7fb")),
-        Some(Unbuildable::NotHttp)
+        config::unbuildable(&handle(), Some(b"a\x7fb")),
+        Some(config::NOT_HTTP)
     );
 }
 
@@ -167,41 +165,114 @@ fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
 fn an_ambiguous_or_foreign_url_is_refused_without_its_text() {
     assert_eq!(
         target::parse("https://tok/en@siem.example/x").err(),
-        Some(Refusal::Ambiguous)
+        Some(target::AMBIGUOUS)
     );
     assert_eq!(
         target::parse("https:svc:pa/ss@siem/x").err(),
-        Some(Refusal::Ambiguous)
+        Some(target::AMBIGUOUS)
     );
-    assert_eq!(target::parse("not a url").err(), Some(Refusal::NotUrl));
+    assert_eq!(target::parse("not a url").err(), Some(target::NOT_URL));
     assert_eq!(
         target::parse("ftp://h.example/").err(),
-        Some(Refusal::NotUrl)
+        Some(target::NOT_URL)
     );
-    assert!(!Refusal::Ambiguous.words().contains("siem"));
+    assert!(!target::AMBIGUOUS.contains("siem"));
 }
 
 #[test]
 fn log_names_hide_the_path_query_and_userinfo() {
-    assert_eq!(target::masked("https://h.example/"), "https://h.example");
+    let log = |url| target::parse(url).expect("target").log;
+    assert_eq!(log("https://h.example/"), "https://h.example");
     assert_eq!(
-        target::masked("https://h.example/secret/token"),
+        log("https://h.example/secret/token"),
         "https://h.example/***"
     );
     assert_eq!(
-        target::masked("http://u@h.example:81?k=v#f"),
+        log("http://u@h.example:81?k=v#f"),
         "http://***@h.example:81?***"
     );
-    assert_eq!(target::masked("https:svc:pa/ss@x"), "https:***");
-    assert_eq!(target::masked("jdbc:secret"), "***");
+}
+
+/// A delivered batch as the host writes it: one generic `TEXT` record per line, the body exactly the line.
+fn records(lines: &[&[u8]]) -> Vec<u8> {
+    let mut batch = Vec::new();
+    for line in lines {
+        batch.extend_from_slice(&1u16.to_le_bytes());
+        batch.extend_from_slice(&[0, 0]);
+        batch.extend_from_slice(&(line.len() as u32).to_le_bytes());
+        batch.extend_from_slice(line);
+        batch.resize(batch.len().next_multiple_of(8), 0);
+    }
+    batch
+}
+
+/// Every record's body, read in place.
+fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
+    let (mut at, mut all) = (0, Vec::new());
+    while let Some((body, next)) = post::line_at(batch, at)? {
+        all.push(body);
+        at = next;
+    }
+    Ok(all)
+}
+
+/// The `Idempotency-Key` of line `i`, as `deliver` builds it: the delivery's stem, then the index.
+fn key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+    format!("{}{i}", post::key_stem(prefix, delivery))
 }
 
 #[test]
-fn lines_skip_blanks_and_keep_order() {
-    let all: Vec<&[u8]> = post::lines(b"a\n\nbb\nccc").collect();
-    assert_eq!(all, [&b"a"[..], b"bb", b"ccc"]);
-    assert_eq!(post::lines(b"").count(), 0);
-    assert_eq!(post::lines(b"\n\n").count(), 0);
+fn records_keep_order_and_an_empty_batch_has_none() {
+    let batch = records(&[b"a", b"", b"bb", b"ccc"]);
+    let all = read_lines(&batch).expect("records");
+    assert_eq!(all, [&b"a"[..], b"", b"bb", b"ccc"]);
+    assert!(read_lines(b"").expect("empty").is_empty());
+}
+
+/// A newline byte in a value does not end the line: the record is the line.
+#[test]
+fn a_newline_inside_a_record_is_not_a_line_break() {
+    let lines: [&[u8]; 2] = [b"{\"m\":\"a\nb\"}", b"\n\n"];
+    assert_eq!(read_lines(&records(&lines)).expect("records"), lines);
+}
+
+#[test]
+fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
+    use busbar_plugin_abi::fail::refused;
+    let refusal = |batch: &[u8]| {
+        let fail = post::check(batch).expect_err("refused");
+        assert_eq!(fail.code(), refused::R_INVALID);
+        fail.text().to_owned()
+    };
+    let mut other = records(&[b"x"]);
+    other[0] = 2; // generic FAIL, not TEXT
+    assert!(refusal(&other).ends_with("found record tag 0x0002"));
+    let mut batch = records(&[b"one", b"two"]);
+    batch.truncate(batch.len() - 1);
+    assert!(refusal(&batch).ends_with("its records do not frame"));
+    assert!(post::check(&records(&[b"one", b"two"])).is_ok());
+}
+
+/// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
+/// posted under.
+const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
+
+#[test]
+fn pinned_lines_and_keys_of_a_clean_batch() {
+    let batch = records(&PINNED_LINES);
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let posted: Vec<(String, &[u8])> = read_lines(&batch)
+        .expect("records")
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| (key(&prefix, 0x29, i as u64), line))
+        .collect();
+    let want: Vec<(String, &[u8])> = PINNED_LINES
+        .iter()
+        .enumerate()
+        .map(|(i, line)| (format!("{}-0000000000000029-{i}", hex(&prefix)), *line))
+        .collect();
+    assert_eq!(posted, want);
 }
 
 /// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
@@ -239,11 +310,11 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
         "the prefix is the MAC's first 16 bytes"
     );
     assert_eq!(
-        post::idempotency_key(&prefix, 0x29, 0),
+        key(&prefix, 0x29, 0),
         format!("{}-0000000000000029-0", hex(&prefix))
     );
     assert_eq!(
-        post::idempotency_key(&prefix, u64::MAX, 7),
+        key(&prefix, u64::MAX, 7),
         format!("{}-ffffffffffffffff-7", hex(&prefix))
     );
 }
@@ -251,21 +322,21 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
 /// The same forced delivery id under two deployments, or two destinations, gives distinct keys.
 #[test]
 fn keys_are_scoped_by_deployment_and_destination() {
-    let key = |deployment, url| {
+    let scoped = |deployment, url| {
         let prefix = post::prefix_for(Some(deployment), mac, url).unwrap();
-        post::idempotency_key(&prefix, 41, 0)
+        key(&prefix, 41, 0)
     };
-    let a1 = key(DEPLOYMENT_A, URL_1);
-    assert_ne!(a1, key(DEPLOYMENT_B, URL_1), "two deployments");
-    assert_ne!(a1, key(DEPLOYMENT_A, URL_2), "two destinations");
-    assert_eq!(a1, key(DEPLOYMENT_A, URL_1), "stable for one instance");
+    let a1 = scoped(DEPLOYMENT_A, URL_1);
+    assert_ne!(a1, scoped(DEPLOYMENT_B, URL_1), "two deployments");
+    assert_ne!(a1, scoped(DEPLOYMENT_A, URL_2), "two destinations");
+    assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
 }
 
 /// The key never reveals the deployment id, as bytes or as hex.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
-    let key = post::idempotency_key(&prefix, 41, 0);
+    let key = key(&prefix, 41, 0);
     assert!(!key.contains(&hex(&DEPLOYMENT_A)));
     assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
     assert!(!key.contains(std::str::from_utf8(&DEPLOYMENT_A).unwrap()));
