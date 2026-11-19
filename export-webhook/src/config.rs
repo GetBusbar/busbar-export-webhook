@@ -174,23 +174,11 @@ const FRAMING: [&str; 9] = [
     "proxy-connection",
 ];
 
-/// Why an auth header cannot be sent.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Unbuildable {
-    /// The name is a framing or connection field.
-    Framing,
-    /// The name is not an RFC 9110 token, or the value holds a control byte other than tab.
-    NotHttp,
-}
-
-impl Unbuildable {
-    pub fn words(self) -> &'static str {
-        match self {
-            Unbuildable::Framing => "settings.auth_header.name is a framing or connection field the sink's own request states itself (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header",
-            Unbuildable::NotHttp => "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header",
-        }
-    }
-}
+/// Why an auth header cannot be sent: its name is a framing or connection field.
+pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connection field the sink's own request states itself (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header";
+/// Why an auth header cannot be sent: its name is not an RFC 9110 token, or its value holds a control byte other
+/// than tab.
+pub const NOT_HTTP: &str = "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header";
 
 fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
@@ -205,20 +193,18 @@ fn value_builds(value: &[u8]) -> bool {
 
 /// What is wrong with the header, `value` being the bytes when they are known (a literal, or a secret `open`
 /// fetched); a handle `check` cannot resolve is judged by its name alone.
-pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<Unbuildable> {
+pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<&'static str> {
     let name = header.name.as_bytes();
     if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
-        return Some(Unbuildable::Framing);
+        return Some(FRAMING_NAME);
     }
     if name.is_empty() || name.len() > usize::from(u16::MAX) || !name.iter().all(|b| token(*b)) {
-        return Some(Unbuildable::NotHttp);
+        return Some(NOT_HTTP);
     }
     let known = match (&header.value, value) {
         (_, Some(v)) => Some(v),
         (Value::Literal(s), None) => Some(s.as_bytes()),
         (Value::Secret(_), None) => None,
     };
-    known
-        .filter(|v| !value_builds(v))
-        .map(|_| Unbuildable::NotHttp)
+    known.filter(|v| !value_builds(v)).map(|_| NOT_HTTP)
 }
