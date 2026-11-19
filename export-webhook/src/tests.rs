@@ -9,6 +9,7 @@ use crate::config::{self, Header, Unbuildable, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target::{self, Refusal};
+use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
@@ -210,13 +211,18 @@ fn records(lines: &[&[u8]]) -> Vec<u8> {
 }
 
 /// Every record's body, read in place.
-fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, post::Unreadable> {
+fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
     let (mut at, mut all) = (0, Vec::new());
-    while let Some(line) = post::line_at(batch, at)? {
-        all.push(&batch[line.body]);
-        at = line.next;
+    while let Some((body, next)) = post::line_at(batch, at)? {
+        all.push(body);
+        at = next;
     }
     Ok(all)
+}
+
+/// The `Idempotency-Key` of line `i`, as `deliver` builds it: the delivery's stem, then the index.
+fn key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+    format!("{}{i}", post::key_stem(prefix, delivery))
 }
 
 #[test]
@@ -236,13 +242,19 @@ fn a_newline_inside_a_record_is_not_a_line_break() {
 
 #[test]
 fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
+    use busbar_plugin_abi::fail::refused;
+    let refusal = |batch: &[u8]| {
+        let fail = post::check(batch).expect_err("refused");
+        assert_eq!(fail.code(), refused::R_INVALID);
+        fail.text().to_owned()
+    };
     let mut other = records(&[b"x"]);
     other[0] = 2; // generic FAIL, not TEXT
-    assert_eq!(post::check(&other), Err(post::Unreadable::Tag(2)));
+    assert!(refusal(&other).ends_with("found record tag 0x0002"));
     let mut batch = records(&[b"one", b"two"]);
     batch.truncate(batch.len() - 1);
-    assert_eq!(post::check(&batch), Err(post::Unreadable::Framing));
-    assert_eq!(post::check(&records(&[b"one", b"two"])), Ok(()));
+    assert!(refusal(&batch).ends_with("its records do not frame"));
+    assert!(post::check(&records(&[b"one", b"two"])).is_ok());
 }
 
 /// PIN, written before the batch was read as records (then over `post::lines` of the newline-joined text): the
@@ -258,7 +270,7 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
         .expect("records")
         .into_iter()
         .enumerate()
-        .map(|(i, line)| (post::idempotency_key(&prefix, 0x29, i as u64), line))
+        .map(|(i, line)| (key(&prefix, 0x29, i as u64), line))
         .collect();
     let want: Vec<(String, &[u8])> = PINNED_LINES
         .iter()
@@ -303,11 +315,11 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
         "the prefix is the MAC's first 16 bytes"
     );
     assert_eq!(
-        post::idempotency_key(&prefix, 0x29, 0),
+        key(&prefix, 0x29, 0),
         format!("{}-0000000000000029-0", hex(&prefix))
     );
     assert_eq!(
-        post::idempotency_key(&prefix, u64::MAX, 7),
+        key(&prefix, u64::MAX, 7),
         format!("{}-ffffffffffffffff-7", hex(&prefix))
     );
 }
@@ -315,21 +327,21 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
 /// The same forced delivery id under two deployments, or two destinations, gives distinct keys.
 #[test]
 fn keys_are_scoped_by_deployment_and_destination() {
-    let key = |deployment, url| {
+    let scoped = |deployment, url| {
         let prefix = post::prefix_for(Some(deployment), mac, url).unwrap();
-        post::idempotency_key(&prefix, 41, 0)
+        key(&prefix, 41, 0)
     };
-    let a1 = key(DEPLOYMENT_A, URL_1);
-    assert_ne!(a1, key(DEPLOYMENT_B, URL_1), "two deployments");
-    assert_ne!(a1, key(DEPLOYMENT_A, URL_2), "two destinations");
-    assert_eq!(a1, key(DEPLOYMENT_A, URL_1), "stable for one instance");
+    let a1 = scoped(DEPLOYMENT_A, URL_1);
+    assert_ne!(a1, scoped(DEPLOYMENT_B, URL_1), "two deployments");
+    assert_ne!(a1, scoped(DEPLOYMENT_A, URL_2), "two destinations");
+    assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
 }
 
 /// The key never reveals the deployment id, as bytes or as hex.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
-    let key = post::idempotency_key(&prefix, 41, 0);
+    let key = key(&prefix, 41, 0);
     assert!(!key.contains(&hex(&DEPLOYMENT_A)));
     assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
     assert!(!key.contains(std::str::from_utf8(&DEPLOYMENT_A).unwrap()));
