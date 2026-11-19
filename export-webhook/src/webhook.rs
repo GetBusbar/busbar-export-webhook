@@ -11,6 +11,7 @@ use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
+use std::fmt::Write as _;
 
 use crate::config::{self, Header, Value};
 use crate::migrate::{self, Settled};
@@ -165,61 +166,72 @@ impl Export for Webhook {
         h: &'static Host,
         stream: u32,
         delivery: u64,
-        attempt: u32,
+        _attempt: u32,
         batch: ChainBytes,
     ) -> Result<Reply, Fail> {
-        let _ = attempt;
         if stream != export::STREAM_LOGS {
             return Err(Fail::refused_because(
                 refused::R_INVALID,
                 "this sink carries only the logs stream",
             ));
         }
-        let prefix = self.prefix(h)?;
-        let credential = match self.auth.as_ref().map(|a| &a.source) {
-            Some(Source::Handle(handle)) => Some(step::secret(*handle).await?),
-            Some(Source::Literal(text)) => Some(text.clone()),
+        let mut key = post::key_stem(&self.prefix(h)?, delivery);
+        let stem = key.len();
+        let fetched;
+        let auth = match &self.auth {
+            Some(Auth { name, source }) => Some((
+                name.as_str(),
+                match source {
+                    Source::Handle(handle) => {
+                        fetched = step::secret(*handle).await?;
+                        fetched.as_slice()
+                    }
+                    Source::Literal(text) => text.as_slice(),
+                },
+            )),
             None => None,
         };
-        batch.with(post::check).map_err(post::Unreadable::fail)?;
-        let (mut accepted, mut stop) = (0u64, None);
-        let (mut at, mut i) = (0usize, 0u64);
-        while let Some(record) = batch
-            .with(|bytes| post::line_at(bytes, at))
-            .map_err(post::Unreadable::fail)?
+        // The fields every line's request states, in the order they go out; the line's own key follows them.
+        let mut fixed = [("", &b""[..]); 4];
+        let mut stated = 0;
+        for field in [
+            self.target.basic.as_deref().map(|v| ("authorization", v)),
+            Some(("content-type", &b"application/json"[..])),
+            auth,
+        ]
+        .into_iter()
+        .flatten()
         {
-            at = record.next;
-            let n = i;
-            i += 1;
-            // The batch is read in place; only this one record's body is held across the POST's await (a
-            // `ChainBytes` read is a synchronous closure, so no view of it can outlive it), and it is released
-            // with the line.
-            let line = SecureVec::from(batch.with(|bytes| {
-                bytes
-                    .get(record.body.clone())
-                    .map(<[u8]>::to_vec)
-                    .unwrap_or_default()
-            }));
+            fixed[stated] = field;
+            stated += 1;
+        }
+        batch.with(post::check)?;
+        let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        for i in 0u64.. {
+            // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
+            // one line a POST's await needs is copied into custody here and wiped when that POST is answered.
+            let Some((line, next)) = batch.with(|bytes| {
+                post::line_at(bytes, at)
+                    .map(|line| line.map(|(body, next)| (SecureVec::from(body), next)))
+            })?
+            else {
+                break;
+            };
+            at = next;
             if line.is_empty() {
                 // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
                 accepted += 1;
                 continue;
             }
-            let key = post::idempotency_key(&prefix, delivery, n);
-            let mut headers: Vec<(&str, &[u8])> = Vec::with_capacity(4);
-            if let Some(basic) = &self.target.basic {
-                headers.push(("authorization", basic.as_slice()));
-            }
-            headers.push(("content-type", &b"application/json"[..]));
-            if let (Some(a), Some(v)) = (&self.auth, &credential) {
-                headers.push((a.name.as_str(), v.as_slice()));
-            }
-            headers.push(("idempotency-key", key.as_bytes()));
+            key.truncate(stem);
+            let _ = write!(key, "{i}");
+            let mut headers = fixed;
+            headers[stated] = ("idempotency-key", key.as_bytes());
             let request = Fetch {
                 method: "POST",
                 url: &self.target.url,
-                headers: &headers,
-                body: line.as_slice(),
+                headers: &headers[..=stated],
+                body: &line,
                 max_body: post::RESPONSE_CAP,
                 trust: TrustHandle::NONE,
                 cert: None,
