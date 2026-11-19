@@ -253,9 +253,8 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     assert!(post::check(&records(&[b"one", b"two"])).is_ok());
 }
 
-/// PIN, written before the batch was read as records (then over `post::lines` of the newline-joined text): the
-/// lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is posted
-/// under. The same constants hold now.
+/// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
+/// posted under.
 const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
 
 #[test]
