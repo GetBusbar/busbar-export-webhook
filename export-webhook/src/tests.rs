@@ -184,17 +184,16 @@ fn an_ambiguous_or_foreign_url_is_refused_without_its_text() {
 
 #[test]
 fn log_names_hide_the_path_query_and_userinfo() {
-    assert_eq!(target::masked("https://h.example/"), "https://h.example");
+    let log = |url| target::parse(url).expect("target").log;
+    assert_eq!(log("https://h.example/"), "https://h.example");
     assert_eq!(
-        target::masked("https://h.example/secret/token"),
+        log("https://h.example/secret/token"),
         "https://h.example/***"
     );
     assert_eq!(
-        target::masked("http://u@h.example:81?k=v#f"),
+        log("http://u@h.example:81?k=v#f"),
         "http://***@h.example:81?***"
     );
-    assert_eq!(target::masked("https:svc:pa/ss@x"), "https:***");
-    assert_eq!(target::masked("jdbc:secret"), "***");
 }
 
 /// A delivered batch as the host writes it: one generic `TEXT` record per line, the body exactly the line.
