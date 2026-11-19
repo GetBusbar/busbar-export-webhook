@@ -5,10 +5,10 @@
 //! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
 //! answer) runs through the SDK's safe test host in `tests/`.
 
-use crate::config::{self, Header, Unbuildable, Value};
+use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
-use crate::target::{self, Refusal};
+use crate::target;
 use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::secure::SecureVec;
 
@@ -88,19 +88,19 @@ fn headers_that_cannot_be_sent_are_named() {
     ] {
         assert_eq!(
             config::unbuildable(&header(framing, lit("v")), None),
-            Some(Unbuildable::Framing)
+            Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
             config::unbuildable(&header(name, lit("v")), None),
-            Some(Unbuildable::NotHttp),
+            Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
         config::unbuildable(&header("X-Key", lit("a\nb")), None),
-        Some(Unbuildable::NotHttp)
+        Some(config::NOT_HTTP)
     );
     assert_eq!(
         config::unbuildable(&header("X-Key", lit("a\tb c")), None),
@@ -111,7 +111,7 @@ fn headers_that_cannot_be_sent_are_named() {
     assert_eq!(config::unbuildable(&handle(), None), None);
     assert_eq!(
         config::unbuildable(&handle(), Some(b"a\x7fb")),
-        Some(Unbuildable::NotHttp)
+        Some(config::NOT_HTTP)
     );
 }
 
@@ -165,18 +165,18 @@ fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
 fn an_ambiguous_or_foreign_url_is_refused_without_its_text() {
     assert_eq!(
         target::parse("https://tok/en@siem.example/x").err(),
-        Some(Refusal::Ambiguous)
+        Some(target::AMBIGUOUS)
     );
     assert_eq!(
         target::parse("https:svc:pa/ss@siem/x").err(),
-        Some(Refusal::Ambiguous)
+        Some(target::AMBIGUOUS)
     );
-    assert_eq!(target::parse("not a url").err(), Some(Refusal::NotUrl));
+    assert_eq!(target::parse("not a url").err(), Some(target::NOT_URL));
     assert_eq!(
         target::parse("ftp://h.example/").err(),
-        Some(Refusal::NotUrl)
+        Some(target::NOT_URL)
     );
-    assert!(!Refusal::Ambiguous.words().contains("siem"));
+    assert!(!target::AMBIGUOUS.contains("siem"));
 }
 
 #[test]

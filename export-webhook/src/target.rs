@@ -21,24 +21,11 @@ pub struct Target {
     pub log: String,
 }
 
-/// Why a URL is refused. The words never carry the URL's text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Refusal {
-    /// Not a URL, or not `http`/`https`.
-    NotUrl,
-    /// An `@` after the host: a credential holding an unescaped `/`, `?` or `#` would be dialled as a host and
-    /// written into the lines.
-    Ambiguous,
-}
-
-impl Refusal {
-    pub fn words(self) -> &'static str {
-        match self {
-            Refusal::NotUrl => "settings.url is not a valid http:// or https:// URL",
-            Refusal::Ambiguous => "settings.url is ambiguous: an `@` follows the host, so a credential holding an unescaped `/`, `?` or `#` would be read as the host; percent-encode the credential",
-        }
-    }
-}
+/// Why a URL is refused (the words never carry the URL's text): not a URL, or not `http`/`https`.
+pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
+/// Why a URL is refused: an `@` after the host. A credential holding an unescaped `/`, `?` or `#` would be dialled
+/// as a host and written into the lines.
+pub const AMBIGUOUS: &str = "settings.url is ambiguous: an `@` follows the host, so a credential holding an unescaped `/`, `?` or `#` would be read as the host; percent-encode the credential";
 
 /// A usable target as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is
 /// `/***`, a query `?***`, a fragment is dropped.
@@ -94,17 +81,17 @@ fn decoded_utf8(text: &str) -> Option<SecureVec> {
     Some(decoded)
 }
 
-pub fn parse(text: &str) -> Result<Target, Refusal> {
+pub fn parse(text: &str) -> Result<Target, &'static str> {
     let mut u = match url::Url::parse(text) {
         Ok(u) => u,
-        Err(_) if text.contains('@') => return Err(Refusal::Ambiguous),
-        Err(_) => return Err(Refusal::NotUrl),
+        Err(_) if text.contains('@') => return Err(AMBIGUOUS),
+        Err(_) => return Err(NOT_URL),
     };
     if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
-        return Err(Refusal::NotUrl);
+        return Err(NOT_URL);
     }
     if u[url::Position::BeforePath..].contains('@') {
-        return Err(Refusal::Ambiguous);
+        return Err(AMBIGUOUS);
     }
     let (basic, log) = (basic(&u), masked(&u));
     // `set_*` fail only for a URL that cannot carry a userinfo, which a host-bearing http(s) URL is not.

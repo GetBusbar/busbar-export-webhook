@@ -52,7 +52,7 @@ fn config_refused(words: &'static str) -> Fail {
 /// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
-    let target = target::parse(&parsed.url).map_err(|r| config_refused(r.words()))?;
+    let target = target::parse(&parsed.url).map_err(config_refused)?;
     let limits = migrate::limits(&parsed).map_err(config_refused)?;
     Ok((parsed, target, limits))
 }
@@ -75,7 +75,7 @@ impl Open for Webhook {
             };
             if let Some(why) = config::unbuildable(hd, value.as_deref()) {
                 if !parsed.older {
-                    return Err(config_refused(why.words()));
+                    return Err(config_refused(why));
                 }
                 // 1.5.5 left such a header out and POSTed the line without it; the older bag keeps that.
                 h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
@@ -111,7 +111,7 @@ impl Open for Webhook {
             .as_ref()
             .and_then(|hd| config::unbuildable(hd, None));
         match unbuildable {
-            Some(why) if !parsed.older => Err(config_refused(why.words())),
+            Some(why) if !parsed.older => Err(config_refused(why)),
             _ => {
                 ends.fetch(&target.url, egress::OPEN_WEB);
                 Ok(())
