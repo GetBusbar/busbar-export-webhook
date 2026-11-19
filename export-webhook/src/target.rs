@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use busbar_plugin_abi::secure::SecureVec;
 use percent_encoding::percent_decode_str;
+use std::fmt::Write as _;
 
 /// A target that is usable.
 pub struct Target {
@@ -16,59 +17,26 @@ pub struct Target {
     pub url: String,
     /// `Basic <base64>` from the userinfo, when it carries one.
     pub basic: Option<SecureVec>,
-    /// The target as log lines name it ([`masked`]).
+    /// The target as log lines name it: no userinfo, path or query text.
     pub log: String,
 }
 
-/// Why a URL is refused. The words never carry the URL's text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Refusal {
-    /// Not a URL, or not `http`/`https`.
-    NotUrl,
-    /// An `@` after the host: a credential holding an unescaped `/`, `?` or `#` would be dialled as a host and
-    /// written into the lines.
-    Ambiguous,
-}
+/// Why a URL is refused (the words never carry the URL's text): not a URL, or not `http`/`https`.
+pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
+/// Why a URL is refused: an `@` after the host. A credential holding an unescaped `/`, `?` or `#` would be dialled
+/// as a host and written into the lines.
+pub const AMBIGUOUS: &str = "settings.url is ambiguous: an `@` follows the host, so a credential holding an unescaped `/`, `?` or `#` would be read as the host; percent-encode the credential";
 
-impl Refusal {
-    pub fn words(self) -> &'static str {
-        match self {
-            Refusal::NotUrl => "settings.url is not a valid http:// or https:// URL",
-            Refusal::Ambiguous => "settings.url is ambiguous: an `@` follows the host, so a credential holding an unescaped `/`, `?` or `#` would be read as the host; percent-encode the credential",
-        }
-    }
-}
-
-/// What a line shows of url text that does not parse: `<scheme>:***` for `http`/`https`, else `***`.
-fn unparsed(url: &str) -> String {
-    match url.split_once(':') {
-        Some((s, _)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => {
-            format!("{s}:***")
-        }
-        _ => "***".to_owned(),
-    }
-}
-
-/// `url` as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is `/***`, a
-/// query `?***`, a fragment is dropped. Text that does not parse keeps only its scheme.
-pub fn masked(url: &str) -> String {
-    let Ok(u) = url::Url::parse(url) else {
-        return unparsed(url);
-    };
-    if u[url::Position::BeforePath..].contains('@') {
-        return unparsed(url);
-    }
-    let Some(host) = u.host_str() else {
-        return unparsed(url);
-    };
+/// A usable target as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is
+/// `/***`, a query `?***`, a fragment is dropped.
+fn masked(u: &url::Url) -> String {
     let mut out = format!("{}://", u.scheme());
     if !u.username().is_empty() || u.password().is_some() {
         out.push_str("***@");
     }
-    out.push_str(host);
+    out.push_str(u.host_str().unwrap_or_default());
     if let Some(p) = u.port() {
-        out.push(':');
-        out.push_str(&p.to_string());
+        let _ = write!(out, ":{p}");
     }
     if !matches!(u.path(), "" | "/") {
         out.push_str("/***");
@@ -113,25 +81,25 @@ fn decoded_utf8(text: &str) -> Option<SecureVec> {
     Some(decoded)
 }
 
-pub fn parse(text: &str) -> Result<Target, Refusal> {
+pub fn parse(text: &str) -> Result<Target, &'static str> {
     let mut u = match url::Url::parse(text) {
         Ok(u) => u,
-        Err(_) if text.contains('@') => return Err(Refusal::Ambiguous),
-        Err(_) => return Err(Refusal::NotUrl),
+        Err(_) if text.contains('@') => return Err(AMBIGUOUS),
+        Err(_) => return Err(NOT_URL),
     };
     if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
-        return Err(Refusal::NotUrl);
+        return Err(NOT_URL);
     }
     if u[url::Position::BeforePath..].contains('@') {
-        return Err(Refusal::Ambiguous);
+        return Err(AMBIGUOUS);
     }
-    let basic = basic(&u);
+    let (basic, log) = (basic(&u), masked(&u));
     // `set_*` fail only for a URL that cannot carry a userinfo, which a host-bearing http(s) URL is not.
     let _ = u.set_username("");
     let _ = u.set_password(None);
     Ok(Target {
         url: String::from(u),
         basic,
-        log: masked(text),
+        log,
     })
 }

@@ -7,6 +7,7 @@
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::fail::refused;
+use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::suites::{self, MigrateExpect};
 use busbar_plugin_test::FakeNeeds;
 
@@ -23,8 +24,14 @@ fn receiver() -> FakeNeeds {
     needs
 }
 
+/// The sink keys its `Idempotency-Key` prefix by the deployment, and answers FAILED with a retry until core has
+/// stamped one (post.rs); the harness publishes none by default (busbar 393f0dd09d), so this test publishes one
+/// first, as core's boot does before any export instance opens (process-wide: nextest runs each test alone).
 #[test]
 fn the_export_suite_runs_clean() {
+    Harness::admit(&PLUGIN, FakeNeeds::new())
+        .expect("the image is admitted")
+        .set_deployment(*b"export-webhook-1");
     let mut needs = receiver();
     needs.fetch("POST", URL, 200, &[], b"");
     suites::export(&PLUGIN, &operator(URL), needs);

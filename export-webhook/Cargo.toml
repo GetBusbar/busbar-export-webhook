@@ -24,8 +24,6 @@ sonic-rs = { workspace = true }
 url = { workspace = true }
 percent-encoding = { workspace = true }
 base64 = { workspace = true }
-# The line walk finds each newline with SIMD.
-memchr = { workspace = true }
 
 [dev-dependencies]
 # The plugin test facade (SDK safe test host): the one busbar dev-dependency (IF §15 rule 1b).
