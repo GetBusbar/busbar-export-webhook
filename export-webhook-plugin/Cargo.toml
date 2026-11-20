@@ -12,6 +12,13 @@ license = "Apache-2.0"
 # cdylib: the DROPPED-IN door (a signed tarball in `plugins/`). rlib: so `cargo test` can build the crate.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# THE DROPPED-IN EXPORT: `export!` emits the one C symbol `busbar_plugin`, and ONLY the dropped-in cdylib may
+# export it (compiled in = dropped in, one table: a busbar build that links this crate as a row, alone or
+# beside others, must carry no symbol, or two in one binary multiply define it under `lto = "fat"`). OFF by
+# default; CI's release cdylib step turns it on for the shipped artifact.
+dropped-in = []
+
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-export-webhook = { path = "../export-webhook" }
