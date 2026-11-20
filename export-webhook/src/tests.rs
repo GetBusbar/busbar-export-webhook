@@ -240,7 +240,7 @@ fn a_newline_inside_a_record_is_not_a_line_break() {
 fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     use busbar_plugin_abi::fail::refused;
     let refusal = |batch: &[u8]| {
-        let fail = post::check(batch).expect_err("refused");
+        let fail = post::check(batch, 2).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID);
         fail.text().to_owned()
     };
@@ -250,7 +250,24 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     let mut batch = records(&[b"one", b"two"]);
     batch.truncate(batch.len() - 1);
     assert!(refusal(&batch).ends_with("its records do not frame"));
-    assert!(post::check(&records(&[b"one", b"two"])).is_ok());
+    assert!(post::check(&records(&[b"one", b"two"]), 2).is_ok());
+}
+
+/// export 4.0: `deliver` states its line count, and a batch that holds another number is refused whole.
+#[test]
+fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
+    use busbar_plugin_abi::fail::refused;
+    let batch = records(&[b"one", b"two"]);
+    for stated in [0, 1, 3, u32::MAX] {
+        let fail = post::check(&batch, stated).expect_err("refused");
+        assert_eq!(fail.code(), refused::R_INVALID, "{stated}");
+        assert_eq!(
+            fail.text(),
+            format!("core stated {stated} lines for a delivered batch that holds 2")
+        );
+    }
+    assert!(post::check(&[], 0).is_ok());
+    assert!(post::check(&[], 1).is_err());
 }
 
 /// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
