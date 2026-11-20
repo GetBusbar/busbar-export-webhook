@@ -170,6 +170,7 @@ impl Export for Webhook {
         stream: u32,
         delivery: u64,
         _attempt: u32,
+        lines: u32,
         batch: ChainBytes,
     ) -> Result<Reply, Fail> {
         if stream != export::STREAM_LOGS {
@@ -208,7 +209,7 @@ impl Export for Webhook {
             fixed[stated] = field;
             stated += 1;
         }
-        batch.with(post::check)?;
+        batch.with(|bytes| post::check(bytes, lines))?;
         let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
         for i in 0u64.. {
             // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
@@ -240,7 +241,8 @@ impl Export for Webhook {
                 cert: None,
                 egress: egress::OPEN_WEB,
             };
-            match step::fetch(&request).await {
+            // Status only (core 3.0): the host discards the receiver's body, whatever its length.
+            match step::fetch_status(&request).await {
                 Err(e) => {
                     stop = Some(post::step_fail(&self.target.log, e));
                     break;

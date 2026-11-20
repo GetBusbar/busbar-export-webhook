@@ -23,8 +23,11 @@ const TRANSPORT_ERROR: u16 = 7072;
 /// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 
-/// The most of a receiver's answer body the sink reads (it reads none of it; the cap bounds what the host holds).
-pub const RESPONSE_CAP: u64 = 4096;
+/// The sink reads none of a receiver's answer body: every POST is a status-only FETCH (`step::fetch_status`,
+/// core 3.0), so the host discards the body as it arrives and a receiver that answers at any length is judged
+/// by its status alone. A status-only FETCH states no body cap, so this is 0. (The 4 KiB cap it replaces made
+/// a receiver answering more than that a transport failure, resent for ever.)
+pub const RESPONSE_CAP: u64 = 0;
 
 /// The record at byte `at` of a delivered batch, in place: its body, which is exactly one line (a newline byte in
 /// it is part of the line), and where the next record starts. `None` at the end. The host writes one generic
@@ -51,11 +54,19 @@ pub fn line_at(batch: &[u8], at: usize) -> Result<Option<(&[u8], usize)>, Fail> 
     }
 }
 
-/// A batch that cannot be read to its end is refused whole, before a line of it is POSTed.
-pub fn check(batch: &[u8]) -> Result<(), Fail> {
-    let mut at = 0;
+/// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
+/// (export 4.0), is refused whole, before a line of it is POSTed.
+pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
+    let (mut at, mut found) = (0, 0u64);
     while let Some((_, next)) = line_at(batch, at)? {
         at = next;
+        found += 1;
+    }
+    if found != u64::from(lines) {
+        return Err(Fail::refused_because(
+            refused::R_INVALID,
+            format!("core stated {lines} lines for a delivered batch that holds {found}"),
+        ));
     }
     Ok(())
 }
