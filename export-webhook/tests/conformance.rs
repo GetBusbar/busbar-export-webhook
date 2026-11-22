@@ -6,6 +6,7 @@
 //! `Open::settled`) and C-ERRORS. No `unsafe` anywhere in this repo's tests.
 
 use busbar_export_webhook::PLUGIN;
+use busbar_plugin_abi::export::FAMILY_COUNTER;
 use busbar_plugin_abi::fail::refused;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::suites::{self, MigrateExpect};
@@ -131,6 +132,29 @@ fn a_timeout_core_would_refuse_is_refused_here_with_its_key_named() {
         bag,
         FakeNeeds::new(),
         MigrateExpect::Refused(refused::R_CONFIG),
+    );
+}
+
+/// D287: the sink owns its logs-dropped counter. Its describe states the family (D_METRIC_FAMILY), help byte-identical
+/// to the kernel catalogue row it replaces, so core's recorder carries it and core keeps no row of its own.
+#[test]
+fn the_sink_states_its_logs_dropped_counter() {
+    let harness = Harness::admit(&PLUGIN, receiver()).expect("the image is admitted");
+    let port = harness
+        .open_export("webhook", &operator(URL))
+        .expect("the operator's form opens");
+    let families: Vec<(u32, &str, &str)> = port
+        .metric_families()
+        .iter()
+        .map(|f| (f.kind, &*f.name, &*f.help))
+        .collect();
+    assert_eq!(
+        families,
+        [(
+            FAMILY_COUNTER,
+            "busbar_webhook_logs_dropped_total",
+            "Request-log webhook deliveries shed because the bounded delivery pool was saturated",
+        )]
     );
 }
 
