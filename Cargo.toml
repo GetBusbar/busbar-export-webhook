@@ -59,10 +59,10 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-# The plugin SDK at core dev, the `.busbar-ref` revision.
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "c5fdd6fc316b406f572103904686b749757fb890" }
+# The plugin SDK at the `.busbar-ref` revision, named on the forge (the D_METRIC_FAMILY SDK, D287, is not on GitHub yet).
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar.git", rev = "be619688229cf250b45335cb5c4a359747e2dd15" }
 # The plugin test facade (SDK safe test host): dev-dependency only (IF §15 rule 1b).
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "c5fdd6fc316b406f572103904686b749757fb890" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "be619688229cf250b45335cb5c4a359747e2dd15" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -164,12 +164,12 @@ ulid = "1"
 
 [patch.'https://github.com/GetBusbar/busbar']
 # The one crypto backend busbar-crypto names by URL, taken from the same core commit as the pin.
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "c5fdd6fc316b406f572103904686b749757fb890", version = "=1.6.0" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "be619688229cf250b45335cb5c4a359747e2dd15", version = "=1.6.0" }
 
 # Core's YAML forks (busbar Cargo.toml [patch.crates-io]): busbar-contract's yaml facade sets their
 # serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
 [patch.crates-io]
-# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar c7d7883cd987e0611ae46d14ce8242a9f06325e0 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar be619688229cf250b45335cb5c4a359747e2dd15 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
@@ -182,7 +182,4 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
-# Canonical JSON: olpc-cjson 0.1.4 with serde_json optional and a sonic-rs Formatter, offered upstream
-# (awslabs/tough). busbar's workspace row turns its default (serde_json) off and takes the sonic-rs formatter.
-olpc-cjson = { git = "https://github.com/MattJackson/olpc-cjson", rev = "0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e" }
 # END RENDERED by `busbar-release plugin heal`
