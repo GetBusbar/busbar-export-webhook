@@ -9,7 +9,7 @@ use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need::{self as step, Fetch};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Full, Out, Reply};
+use busbar_plugin_abi::records::{Full, Out, Reply, Writer as _};
 use busbar_plugin_abi::secure::SecureVec;
 use std::fmt::Write as _;
 
@@ -20,6 +20,17 @@ use crate::target::{self, Target};
 
 /// The settings schema: every shape `check` accepts (current, and 1.x's limits keys and header pair).
 const SCHEMA: &str = include_str!("../settings.schema.json");
+
+/// D287: the counter family this sink owns on core's recorder (D_METRIC_FAMILY), so core keeps no catalogue row for
+/// it: deliveries core sheds because this sink's bounded delivery pool was saturated. The help is the kernel row's,
+/// byte for byte.
+const LOGS_DROPPED: export::FamilyRec = export::FamilyRec {
+    kind: export::FAMILY_COUNTER,
+    _r: 0,
+};
+const LOGS_DROPPED_NAME: &str = "busbar_webhook_logs_dropped_total";
+const LOGS_DROPPED_HELP: &str =
+    "Request-log webhook deliveries shed because the bounded delivery pool was saturated";
 
 /// Where the header's value comes from on each delivery.
 enum Source {
@@ -126,7 +137,11 @@ impl Open for Webhook {
             .secret_path("/auth_header/value")
             .secret_path("/auth_header/1")
             .errors(post::ERRORS)
-            .item(export::tag::D_STREAMS, &[export::STREAM_LOGS as u8]);
+            .item(export::tag::D_STREAMS, &[export::STREAM_LOGS as u8])
+            .item_pod_nested(export::tag::D_METRIC_FAMILY, &LOGS_DROPPED, |n| {
+                n.put_text(export::tag::M_NAME, LOGS_DROPPED_NAME)?;
+                n.put_text(export::tag::M_HELP, LOGS_DROPPED_HELP)
+            });
     }
 }
 
