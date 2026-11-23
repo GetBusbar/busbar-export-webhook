@@ -24,7 +24,7 @@ fn a_current_bag_is_not_older() {
         r#"{"url":"https://h.example/x","auth_header":{"name":"Authorization","value":{"$secret":1}}}"#,
     );
     assert!(!p.older);
-    assert_eq!(p.url, "https://h.example/x");
+    assert_eq!(p.url.as_str(), "https://h.example/x");
     assert!(matches!(p.header, Some(Header { value: Value::Secret(h), .. }) if h.n == 1));
 }
 
@@ -37,7 +37,7 @@ fn a_1x_bag_is_older_and_its_pair_reads_as_the_object() {
     assert_eq!((p.timeout_secs, p.max_inflight), (Some(2), Some(64)));
     let h = p.header.expect("the pair");
     assert_eq!(h.name, "X-Key");
-    assert!(matches!(h.value, Value::Literal(ref s) if s == "tok"));
+    assert!(matches!(h.value, Value::Literal(ref s) if s.as_str() == "tok"));
 }
 
 #[test]
@@ -61,14 +61,30 @@ fn canonical_keeps_url_and_header_and_drops_the_rest() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key",{"$secret":3}],"max_inflight_deliveries":4}"#,
     );
-    let bag = config::canonical(&p.url, p.header.as_ref());
+    let bag = config::canonical(p.url.as_str(), p.header.as_ref()).expect("canonical JSON");
     assert_eq!(
         std::str::from_utf8(&bag).expect("utf8"),
         r#"{"url":"https://h.example","auth_header":{"name":"X-Key","value":{"$secret":3}}}"#
     );
     assert_eq!(
-        config::canonical("https://h.example", None).as_slice(),
+        config::canonical("https://h.example", None)
+            .expect("canonical JSON")
+            .as_slice(),
         &br#"{"url":"https://h.example"}"#[..]
+    );
+}
+
+#[test]
+fn canonical_preserves_original_url_and_decoded_literal_text() {
+    let p = parsed(
+        r#"{"url":"HTTPS://h.example/path#notes","auth_header":{"name":"X-Key","value":"caf\u00e9 \"ok\""},"max_inflight_deliveries":null,"delivery_timeout_secs":null}"#,
+    );
+    assert!(p.older, "an object literal denotes unstamped settings");
+    let bag = config::canonical(p.url.as_str(), p.header.as_ref()).expect("canonical JSON");
+    let again = config::parse(&bag).expect("canonical settings");
+    assert_eq!(again.url.as_str(), "HTTPS://h.example/path#notes");
+    assert!(
+        matches!(again.header, Some(Header { value: Value::Literal(text), .. }) if text.as_str() == "café \"ok\"")
     );
 }
 
@@ -81,7 +97,7 @@ fn header(name: &str, value: Value) -> Header {
 
 #[test]
 fn headers_that_cannot_be_sent_are_named() {
-    let lit = |s: &str| Value::Literal(s.to_owned());
+    let lit = |s: &str| Value::Literal(s.into());
     for framing in [
         "Content-Length",
         "HOST",
@@ -89,38 +105,33 @@ fn headers_that_cannot_be_sent_are_named() {
         "Proxy-Connection",
     ] {
         assert_eq!(
-            config::unbuildable(&header(framing, lit("v")), None),
+            config::unbuildable(&header(framing, lit("v"))),
             Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
-            config::unbuildable(&header(name, lit("v")), None),
+            config::unbuildable(&header(name, lit("v"))),
             Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\nb")), None),
+        config::unbuildable(&header("X-Key", lit("a\nb"))),
         Some(config::NOT_HTTP)
     );
-    assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\tb c")), None),
-        None
-    );
+    assert_eq!(config::unbuildable(&header("X-Key", lit("a\tb c"))), None);
     // A handle's bytes are judged only once known.
     let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
-    assert_eq!(config::unbuildable(&handle(), None), None);
-    assert_eq!(
-        config::unbuildable(&handle(), Some(b"a\x7fb")),
-        Some(config::NOT_HTTP)
-    );
+    assert_eq!(config::unbuildable(&handle()), None);
+    assert!(config::value_builds(b"hello\tworld"));
+    assert!(!config::value_builds(b"a\x7fb"));
 }
 
 #[test]
 fn a_userinfo_becomes_basic_and_leaves_the_url() {
-    let t = target::parse("https://user:p%40ss@hooks.example:8443/a/b?q=1").expect("target");
-    assert_eq!(t.url, "https://hooks.example:8443/a/b?q=1");
+    let t = target::parse("HTTPS://user:p%40ss@hooks.example:8443/a/b?q=1#readme").expect("target");
+    assert_eq!(t.url.as_str(), "https://hooks.example:8443/a/b?q=1");
     // base64("user:p@ss")
     assert_eq!(t.basic.as_deref(), Some(&b"Basic dXNlcjpwQHNz"[..]));
     assert_eq!(t.log, "https://***@hooks.example:8443/***?***");
@@ -151,7 +162,7 @@ fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
         ("https://user@h.example/", Some(&b"user:"[..])),
     ] {
         let target = target::parse(url).expect("target");
-        assert_eq!(target.url, "https://h.example/");
+        assert_eq!(target.url.as_str(), "https://h.example/");
         let value: Option<SecureVec> = target.basic;
         let decoded = value.as_ref().map(|value| {
             let encoded = value.strip_prefix(b"Basic ").expect("Basic prefix");
@@ -179,6 +190,23 @@ fn an_ambiguous_or_foreign_url_is_refused_without_its_text() {
         Some(target::NOT_URL)
     );
     assert!(!target::AMBIGUOUS.contains("siem"));
+}
+
+#[test]
+fn a_literal_at_sign_is_allowed_only_in_a_conventional_authority() {
+    for url in [
+        "https://hooks.example/teams/@design",
+        "https://hooks.example/?team=@design",
+        "https://hooks.example/#@design",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::AMBIGUOUS));
+    }
+    assert_eq!(
+        target::parse("https://user@hooks.example:invalid/").err(),
+        Some(target::NOT_URL)
+    );
+    let target = target::parse("https://hooks.example/teams/%40design").expect("target");
+    assert_eq!(target.url.as_str(), "https://hooks.example/teams/%40design");
 }
 
 #[test]
