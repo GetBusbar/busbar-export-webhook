@@ -4,7 +4,7 @@
 //! The instance: `open` (with its own conversion), `check`, `describe` and `deliver`.
 
 use busbar_plugin_abi::export::{self, Export};
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_abi::fail::{failed, refused, Fail};
 use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need::{self as step, Fetch};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
@@ -12,8 +12,9 @@ use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
 use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 
-use crate::config::{self, Header, Parsed, Value};
+use crate::config::{self, Header, Parsed, SecretText, Value};
 use crate::migrate::{self, Settled};
 use crate::post::{self, Verdict};
 use crate::target::{self, Target};
@@ -26,7 +27,7 @@ enum Source {
     /// The operator's secret reference: fetched per delivery, never held.
     Handle(SecretHandle),
     /// A 1.x literal (an unstamped boot, until core lifts it).
-    Literal(SecureVec),
+    Literal(SecretText),
 }
 
 struct Auth {
@@ -39,7 +40,7 @@ struct Auth {
 pub struct Webhook {
     target: Target,
     auth: Option<Auth>,
-    settled: Settled,
+    settled: Mutex<Option<Settled>>,
     /// The `Idempotency-Key` prefix, once the deployment id is readable.
     prefix: std::sync::OnceLock<[u8; 16]>,
 }
@@ -52,7 +53,14 @@ fn config_refused(words: &'static str) -> Fail {
 /// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
-    let target = target::parse(&parsed.url).map_err(config_refused)?;
+    let target = target::parse(parsed.url.as_str()).map_err(config_refused)?;
+    if parsed
+        .header
+        .as_ref()
+        .is_some_and(|header| config::conflicting_name(&header.name, target.basic.is_some()))
+    {
+        return Err(config_refused(config::CONFLICTING_NAME));
+    }
     let limits = migrate::limits(&parsed).map_err(config_refused)?;
     Ok((parsed, target, limits))
 }
@@ -66,54 +74,67 @@ impl Open for Webhook {
                 "changed settings.max_inflight_deliveries: 0 -> 1 (the historical effective per-instance limit)",
             );
         }
-        let mut header = parsed.header;
-        let mut dropped = false;
-        if let Some(hd) = &header {
-            let value = match &hd.value {
-                Value::Secret(s) => Some(step::secret(SecretHandle(s.n)).await?),
-                Value::Literal(_) => None,
+        let header = if let Some(header) = parsed.header {
+            let unbuildable = match config::unbuildable(&header) {
+                Some(why) => Some(why),
+                None => match &header.value {
+                    Value::Secret(s) => {
+                        let value = step::secret(SecretHandle(s.n)).await?;
+                        (!config::value_builds(&value)).then_some(config::NOT_HTTP)
+                    }
+                    Value::Literal(_) => None,
+                },
             };
-            if let Some(why) = config::unbuildable(hd, value.as_deref()) {
-                if !parsed.older {
-                    return Err(config_refused(why));
+            match unbuildable {
+                Some(why) if !parsed.older => return Err(config_refused(why)),
+                Some(_) => {
+                    // 1.5.5 left such a header out and POSTed the line without it.
+                    h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
+                    None
                 }
-                // 1.5.5 left such a header out and POSTed the line without it; the older bag keeps that.
-                h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
-                header = None;
-                dropped = true;
+                None => Some(header),
             }
-        }
+        } else {
+            None
+        };
         let lift = matches!(header.as_ref().map(|hd| &hd.value), Some(Value::Literal(_)));
         let settled = Settled {
-            config: (parsed.older || dropped || lift)
-                .then(|| config::canonical(&parsed.url, header.as_ref())),
+            config: parsed
+                .older
+                .then(|| config::canonical(parsed.url.as_str(), header.as_ref()))
+                .transpose()
+                .map_err(|_| {
+                    Fail::failed_because(failed::F_INTERNAL, "could not serialize webhook settings")
+                })?,
             limits,
             lift,
         };
         Ok(Webhook {
             target,
             auth: header.map(auth_of),
-            settled,
+            settled: Mutex::new(Some(settled)),
             prefix: std::sync::OnceLock::new(),
         })
     }
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        self.settled.write(w)
+        let settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        settled.map_or(Ok(()), |settled| settled.write(w))
     }
 
     /// DRY_RUN: the shapes `open` accepts, judged without a Need (a secret's bytes are not read), and the one
     /// endpoint every delivery will FETCH.
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (parsed, target, _) = read(config)?;
-        let unbuildable = parsed
-            .header
-            .as_ref()
-            .and_then(|hd| config::unbuildable(hd, None));
+        let unbuildable = parsed.header.as_ref().and_then(config::unbuildable);
         match unbuildable {
             Some(why) if !parsed.older => Err(config_refused(why)),
             _ => {
-                ends.fetch(&target.url, egress::OPEN_WEB);
+                ends.fetch(target.url.as_str(), egress::OPEN_WEB);
                 Ok(())
             }
         }
@@ -144,7 +165,7 @@ impl Webhook {
                     .ok()
                     .map(|mac| mac.as_slice().to_vec())
             },
-            &self.target.url,
+            self.target.url.as_str(),
         )?;
         Ok(*self.prefix.get_or_init(|| prefix))
     }
@@ -156,7 +177,7 @@ fn auth_of(mut h: Header) -> Auth {
         name: h.name,
         source: match h.value {
             Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
-            Value::Literal(l) => Source::Literal(SecureVec::from(l.into_bytes())),
+            Value::Literal(text) => Source::Literal(text),
         },
     }
 }
@@ -188,9 +209,12 @@ impl Export for Webhook {
                 match source {
                     Source::Handle(handle) => {
                         fetched = step::secret(*handle).await?;
+                        if !config::value_builds(&fetched) {
+                            return Err(config_refused(config::NOT_HTTP));
+                        }
                         fetched.as_slice()
                     }
-                    Source::Literal(text) => text.as_slice(),
+                    Source::Literal(text) => text.as_bytes(),
                 },
             )),
             None => None,
@@ -210,6 +234,7 @@ impl Export for Webhook {
             stated += 1;
         }
         batch.with(|bytes| post::check(bytes, lines))?;
+        let url = self.target.url.as_str();
         let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
         for i in 0u64.. {
             // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
@@ -233,7 +258,7 @@ impl Export for Webhook {
             headers[stated] = ("idempotency-key", key.as_bytes());
             let request = Fetch {
                 method: "POST",
-                url: &self.target.url,
+                url,
                 headers: &headers[..=stated],
                 body: &line,
                 max_body: post::RESPONSE_CAP,

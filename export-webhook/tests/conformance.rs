@@ -7,7 +7,7 @@
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::fail::refused;
-use busbar_plugin_test::suites::harness::Harness;
+use busbar_plugin_test::suites::harness::{status_code, Harness};
 use busbar_plugin_test::suites::{self, MigrateExpect};
 use busbar_plugin_test::FakeNeeds;
 
@@ -100,6 +100,12 @@ fn the_header_pair_and_its_literal_are_converted_and_lifted() {
 #[test]
 fn a_header_1x_left_out_is_left_out() {
     let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":8}"#;
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    drop(
+        h.open_converting("old", bag)
+            .expect("opens without the header"),
+    );
+    assert!(h.needs().scrub_slots().is_empty());
     suites::migrate(
         &PLUGIN,
         bag,
@@ -107,6 +113,21 @@ fn a_header_1x_left_out_is_left_out() {
         MigrateExpect::Settled {
             config: Some(br#"{"url":"https://hooks.example/"}"#),
             core_cfg: &[(4, "", br#"{"max_inflight":8}"#)],
+        },
+    );
+}
+
+#[test]
+fn a_legacy_object_literal_can_be_omitted_without_other_legacy_fields() {
+    let bag =
+        br#"{"url":"https://hooks.example/","auth_header":{"name":"Bad Name","value":"demo"}}"#;
+    suites::migrate(
+        &PLUGIN,
+        bag,
+        FakeNeeds::new(),
+        MigrateExpect::Settled {
+            config: Some(br#"{"url":"https://hooks.example/"}"#),
+            core_cfg: &[],
         },
     );
 }
@@ -121,6 +142,31 @@ fn a_current_bag_with_an_unbuildable_header_is_refused() {
         receiver(),
         MigrateExpect::Refused(refused::R_CONFIG),
     );
+}
+
+#[test]
+fn generated_field_collisions_are_refused_before_resolving_secrets() {
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    let current = [
+        &br#"{"url":"https://hooks.example/","auth_header":{"name":"Content-Type","value":{"env":"W"}}}"#[..],
+        &br#"{"url":"https://user@hooks.example/","auth_header":{"name":"Authorization","value":{"env":"W"}}}"#[..],
+    ];
+    let legacy = br#"{"url":"https://hooks.example/","auth_header":{"name":"IDEMPOTENCY-KEY","value":{"env":"W"}},"max_inflight_deliveries":8}"#;
+    for bag in current.into_iter().chain(std::iter::once(&legacy[..])) {
+        let check = h.check("collision", bag).expect_err("check refuses");
+        assert_eq!(status_code(&check), Some(refused::R_CONFIG));
+    }
+    for bag in current {
+        let Err(open) = h.open("collision", bag) else {
+            panic!("open accepted a collision");
+        };
+        assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+    }
+    let Err(open) = h.open_converting("collision", legacy) else {
+        panic!("converting open accepted a collision");
+    };
+    assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+    assert!(h.needs().scrub_slots().is_empty());
 }
 
 #[test]

@@ -10,11 +10,14 @@ use base64::Engine as _;
 use busbar_plugin_abi::secure::SecureVec;
 use percent_encoding::percent_decode_str;
 use std::fmt::Write as _;
+use url::{Position, Url};
+
+use crate::config::SecretText;
 
 /// A target that is usable.
 pub struct Target {
-    /// The URL without its userinfo: what the FETCH names.
-    pub url: String,
+    /// The URL without userinfo or a fragment: what the FETCH names.
+    pub url: SecretText,
     /// `Basic <base64>` from the userinfo, when it carries one.
     pub basic: Option<SecureVec>,
     /// The target as log lines name it: no userinfo, path or query text.
@@ -23,13 +26,12 @@ pub struct Target {
 
 /// Why a URL is refused (the words never carry the URL's text): not a URL, or not `http`/`https`.
 pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
-/// Why a URL is refused: an `@` after the host. A credential holding an unescaped `/`, `?` or `#` would be dialled
-/// as a host and written into the lines.
-pub const AMBIGUOUS: &str = "settings.url is ambiguous: an `@` follows the host, so a credential holding an unescaped `/`, `?` or `#` would be read as the host; percent-encode the credential";
+/// Why a URL with a literal `@` is refused.
+pub const AMBIGUOUS: &str = "settings.url is ambiguous: a literal `@` must be in an http:// or https:// authority; percent-encode the credential";
 
 /// A usable target as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is
 /// `/***`, a query `?***`, a fragment is dropped.
-fn masked(u: &url::Url) -> String {
+fn masked(u: &Url) -> String {
     let mut out = format!("{}://", u.scheme());
     if !u.username().is_empty() || u.password().is_some() {
         out.push_str("***@");
@@ -50,7 +52,7 @@ fn masked(u: &url::Url) -> String {
 /// The `authorization` value a userinfo becomes: `Basic ` and the padded standard base64 of `user:password`, each
 /// percent-decoded and kept only when UTF-8 (a username that is not leaves no field; a password that is not is
 /// left out). `None` when the URL carries no userinfo.
-fn basic(u: &url::Url) -> Option<SecureVec> {
+fn basic(u: &Url) -> Option<SecureVec> {
     if u.username().is_empty() && u.password().is_none() {
         return None;
     }
@@ -81,24 +83,49 @@ fn decoded_utf8(text: &str) -> Option<SecureVec> {
     Some(decoded)
 }
 
-pub fn parse(text: &str) -> Result<Target, &'static str> {
-    let mut u = match url::Url::parse(text) {
-        Ok(u) => u,
-        Err(_) if text.contains('@') => return Err(AMBIGUOUS),
-        Err(_) => return Err(NOT_URL),
-    };
-    if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
-        return Err(NOT_URL);
+/// Check literal `@` against the original authority boundary, before URL normalization.
+fn ambiguous_as_written(text: &str) -> bool {
+    if !text.contains('@') {
+        return false;
     }
-    if u[url::Position::BeforePath..].contains('@') {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return true;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    rest.split_once(['/', '\\', '?', '#'])
+        .is_some_and(|(_, suffix)| suffix.contains('@'))
+}
+
+pub fn parse(text: &str) -> Result<Target, &'static str> {
+    if ambiguous_as_written(text) {
         return Err(AMBIGUOUS);
     }
-    let (basic, log) = (basic(&u), masked(&u));
-    // `set_*` fail only for a URL that cannot carry a userinfo, which a host-bearing http(s) URL is not.
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
+    let u = Url::parse(text).map_err(|_| NOT_URL)?;
+    let parts = if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+        Err(NOT_URL)
+    } else if u[Position::BeforePath..].contains('@') {
+        Err(AMBIGUOUS)
+    } else {
+        Ok((
+            u[..Position::BeforeUsername].len(),
+            u[..Position::BeforeHost].len(),
+            u[..Position::AfterQuery].len(),
+            basic(&u),
+            masked(&u),
+        ))
+    };
+    // Adopt the parser's serialization even if validation failed. Remove userinfo and fragment
+    // in place, since the URL setters can allocate a temporary copy. Truncation wipes the tail.
+    let mut url = SecureVec::from(String::from(u).into_bytes());
+    let (userinfo, host, end, basic, log) = parts?;
+    if userinfo != host {
+        url.copy_within(host..end, userinfo);
+    }
+    url.truncate(end - (host - userinfo));
     Ok(Target {
-        url: String::from(u),
+        url: SecretText::from_utf8(url).map_err(|_| NOT_URL)?,
         basic,
         log,
     })

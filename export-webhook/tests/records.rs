@@ -15,8 +15,8 @@ use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::CallCx;
 
-/// The operator's URL: userinfo (it leaves the URL as `Authorization: Basic`), a path and a query.
-const OPERATOR_URL: &str = "https://user:p%40ss@hooks.example/ingest?k=1";
+/// The operator's URL, including userinfo for Basic authentication and a receiver-side fragment.
+const OPERATOR_URL: &str = "https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes";
 /// What the sink POSTs to.
 const POSTED_URL: &str = "https://hooks.example/ingest?k=1";
 const DEPLOYMENT: [u8; 16] = *b"export-webhook-1";
