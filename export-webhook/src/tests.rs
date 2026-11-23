@@ -9,7 +9,9 @@ use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target;
+use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::Fail;
+use busbar_plugin_abi::records::Records;
 use busbar_plugin_abi::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
@@ -449,29 +451,46 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
-    // A positive prefix returns only ACK{accepted}.
-    assert!(post::answer(3, Some(stop())).is_ok());
-    assert!(post::answer(0, None).is_ok());
+    // A taken prefix or an empty completed batch answers with exactly one ACK record.
+    for (accepted, stop) in [(3, Some(stop())), (0, None)] {
+        let reply = post::answer(accepted, stop).expect("an ACK reply");
+        let mut records = Records::new(reply.as_bytes());
+        let record = records
+            .next_rec()
+            .expect("one reply record")
+            .expect("valid framing");
+        assert_eq!(record.tag, export::tag::ACK);
+        assert_eq!(record.pod::<Ack>().expect("an ACK body").accepted, accepted);
+        assert!(records.next_rec().is_none(), "only the ACK is returned");
+    }
 }
 
 #[test]
-fn every_step_failure_carries_a_declared_number_or_none() {
+fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
+    use busbar_plugin_abi::fail::{failed, refused};
     use busbar_plugin_abi::need::need::NeedErr;
-    for e in [
-        NeedErr::Denied,
-        NeedErr::Unavailable,
-        NeedErr::Timeout,
-        NeedErr::Absent,
-        NeedErr::Taken,
-        NeedErr::Limit,
-        NeedErr::Tls,
-        NeedErr::Closed,
-        NeedErr::Skipped,
-        NeedErr::Invalid,
+    use busbar_plugin_abi::types::Status;
+    for (e, status, code, diagnostic) in [
+        (NeedErr::Denied, Status::REFUSED, refused::R_DENIED, 7070),
+        (
+            NeedErr::Unavailable,
+            Status::FAILED,
+            failed::F_UNAVAILABLE,
+            7072,
+        ),
+        (NeedErr::Timeout, Status::FAILED, failed::F_TIMEOUT, 7072),
+        (NeedErr::Absent, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Taken, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Limit, Status::FAILED, failed::F_LIMIT, 7072),
+        (NeedErr::Tls, Status::FAILED, failed::F_UNAVAILABLE, 7072),
+        (NeedErr::Closed, Status::FAILED, failed::F_UNAVAILABLE, 7072),
+        (NeedErr::Skipped, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Invalid, Status::FAILED, failed::F_INTERNAL, 0),
     ] {
         let fail = post::step_fail("https://h.example", e);
-        assert!(
-            fail.error() == 0 || post::ERRORS.contains(&fail.error()),
+        assert_eq!(
+            (fail.status(), fail.code(), fail.error()),
+            (status, code, diagnostic),
             "{e:?}"
         );
         assert!(!fail.text().contains("sekrit"));
