@@ -17,7 +17,7 @@ FETCH step. The plugin never dials, retries, times a request or bounds its own c
 batching, the delivery's identity, the retry schedule and breaker, the per-delivery timeout and the in-flight bound
 (`limits`), the egress and TLS judgement of the target, and the secret's custody.
 
-For each line the plugin sends `content-type: application/json`, the URL's userinfo as `Authorization: Basic`
+For each line the plugin sends `content-type: application/json`, the Basic authorization derived from usable URL userinfo
 (a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`.
 `<prefix>` is 32 hex digits of HMAC-SHA256 keyed by the deployment id over the target URL: it scopes the key to one
 deployment and one destination. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
@@ -54,7 +54,8 @@ The delivery timeout and the in-flight bound are core's `limits` (`timeout_ms`, 
 
 Security notes:
 
-- The URL's userinfo is removed from the destination and sent as an `Authorization: Basic` header.
+- The sink removes URL userinfo from the destination. It percent-decodes the username and password for Basic
+  authorization. A username outside UTF-8 omits the Basic header. A password outside UTF-8 becomes empty.
 - A URL with credentials must use the conventional `https://` or `http://` authority spelling. An `@` after
   the authority is refused. Percent-encode reserved delimiters in credentials.
 - URL fragments are removed from the destination used for FETCH and the idempotency key. Existing settings
