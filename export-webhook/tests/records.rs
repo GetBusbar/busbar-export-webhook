@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use busbar_export_webhook::PLUGIN;
+use busbar_plugin_abi::export::CUSTODY_ACCEPTED;
 use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::CallCx;
@@ -84,6 +85,14 @@ fn cx() -> CallCx {
     }
 }
 
+// The pinned SDK facade does not re-export the port's Delivered type.
+fn assert_acked(answer: impl std::fmt::Debug, accepted: u64) {
+    assert_eq!(
+        format!("{answer:?}"),
+        format!("Acked {{ accepted: {accepted}, custody: Custody {{ level: {CUSTODY_ACCEPTED}, recheck_s: 0 }} }}")
+    );
+}
+
 /// The request line `at` of `lines` makes: lines before it are answered 200, the one at `at` is held at its
 /// FETCH and read there.
 fn request_of(lines: &[&[u8]], at: usize) -> Posted {
@@ -129,20 +138,62 @@ fn a_newline_inside_a_value_does_not_split_the_record() {
     }
 }
 
-/// All three records, each answered 200, are accepted: three records is three lines, not more.
 #[test]
-fn records_with_newlines_are_accepted_as_that_many_lines() {
+fn records_with_newlines_are_accepted_even_with_a_large_receiver_body() {
     let lines: [&[u8]; 3] = [b"{\"m\":\"a\nb\"}", b"{\"m\":\"c\nd\ne\"}", br#"{"n":3}"#];
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"tok-123");
-    for _ in 0..3 {
+    needs.fetch("POST", POSTED_URL, 200, &[], &[b'x'; 8 * 1024]);
+    for _ in 1..lines.len() {
         needs.fetch("POST", POSTED_URL, 200, &[], b"");
     }
     let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
     h.set_deployment(DEPLOYMENT);
     let port = h.open_export("records", &operator()).expect("opens");
     let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
-    let text = format!("{:?}", answer.expect("delivered"));
-    assert!(text.contains("accepted: 3"), "{text}");
+    assert_acked(answer.expect("delivered"), 3);
     assert_eq!(h.seen().len(), 3, "one FETCH per record");
+    assert_eq!(h.needs().status_only_fetches(), [POSTED_URL; 3]);
+}
+
+#[test]
+fn a_permanent_drop_counts_toward_the_prefix_and_a_retry_stops_it() {
+    let lines: [&[u8]; 4] = [br#"{"n":1}"#, br#"{"n":2}"#, br#"{"n":3}"#, br#"{"n":4}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    for status in [200, 401, 429, 200] {
+        needs.fetch("POST", POSTED_URL, status, &[], b"");
+    }
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    assert_acked(answer.expect("the completed prefix is acknowledged"), 2);
+    assert_eq!(h.seen().len(), 3, "the fourth line is not posted");
+}
+
+#[test]
+fn resending_the_same_set_keeps_the_first_line_key() {
+    let lines: [&[u8]; 2] = [br#"{"n":1}"#, br#"{"n":2}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    let inspect = |request: FetchNeed<'_>| {
+        let mut keys = request.headers.filter_map(|record| {
+            let (name, value) = record.expect("a header record").pair().expect("a pair");
+            (name == "idempotency-key").then_some(value)
+        });
+        assert!(
+            keys.next() == Some(&b"b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"[..]),
+            "the first record uses its full delivery key on each attempt"
+        );
+        assert!(keys.next().is_none(), "one idempotency key per request");
+    };
+    // Cancel the first attempt before any record is acknowledged, then resend the same line set and id.
+    let first = needs.park_fetch("POST", POSTED_URL, inspect);
+    let retry = needs.park_fetch("POST", POSTED_URL, inspect);
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    h.cancel_at_fetch(&first, port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    h.cancel_at_fetch(&retry, port.deliver(cx(), STREAM_LOGS, DELIVERY, 2, &lines));
 }
