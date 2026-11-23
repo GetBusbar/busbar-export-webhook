@@ -11,7 +11,66 @@
 use busbar_plugin_abi::secure::SecureVec;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// UTF-8 settings text in custody. Only immutable views leave the wrapper.
+#[derive(Debug)]
+pub struct SecretText(SecureVec);
+
+impl SecretText {
+    pub fn from_utf8(bytes: SecureVec) -> Result<Self, std::str::Utf8Error> {
+        std::str::from_utf8(&bytes)?;
+        Ok(Self(bytes))
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("SecretText holds UTF-8")
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl From<String> for SecretText {
+    fn from(text: String) -> Self {
+        Self(SecureVec::from(text.into_bytes()))
+    }
+}
+
+impl From<&str> for SecretText {
+    fn from(text: &str) -> Self {
+        Self(SecureVec::from(text.as_bytes()))
+    }
+}
+
+impl Serialize for SecretText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+        impl Visitor<'_> for TextVisitor {
+            type Value = SecretText;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<SecretText, E> {
+                Ok(text.into())
+            }
+
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<SecretText, E> {
+                Ok(text.into())
+            }
+        }
+        deserializer.deserialize_string(TextVisitor)
+    }
+}
 
 /// `{"$secret": n}`: the handle core writes where the operator's secret reference stood (IF §12.7).
 #[derive(Deserialize, Serialize)]
@@ -27,7 +86,7 @@ pub struct Handle {
 #[serde(untagged)]
 pub enum Value {
     Secret(Handle),
-    Literal(String),
+    Literal(SecretText),
 }
 
 // Read by hand, not through `#[serde(untagged)]`: untagged buffers the input, and the handle's number reaches the
@@ -41,10 +100,10 @@ impl<'de> Deserialize<'de> for Value {
                 f.write_str("a secret handle or a string")
             }
             fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Value, E> {
-                Ok(Value::Literal(s.to_owned()))
+                Ok(Value::Literal(s.into()))
             }
             fn visit_string<E: serde::de::Error>(self, s: String) -> Result<Value, E> {
-                Ok(Value::Literal(s))
+                Ok(Value::Literal(s.into()))
             }
             fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Value, A::Error> {
                 Handle::deserialize(MapAccessDeserializer::new(m)).map(Value::Secret)
@@ -101,7 +160,7 @@ impl<'de> Deserialize<'de> for HeaderIn {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bag {
-    url: String,
+    url: SecretText,
     #[serde(default)]
     auth_header: Option<HeaderIn>,
     #[serde(default)]
@@ -112,14 +171,13 @@ struct Bag {
 
 /// The bag parsed: what the instance runs on, and what an older shape needs converted.
 pub struct Parsed {
-    pub url: String,
+    pub url: SecretText,
     pub header: Option<Header>,
     /// 1.x's `delivery_timeout_secs`, as written.
     pub timeout_secs: Option<u64>,
     /// 1.x's `max_inflight_deliveries`, as written.
     pub max_inflight: Option<u64>,
-    /// The bag holds a 1.x marker: a limits key or the pair header. Only then is an unbuildable header dropped
-    /// (as 1.5.5 left it out) instead of refused.
+    /// The bag holds a 1.x marker: a limits value, the pair header, or a literal header value.
     pub older: bool,
 }
 
@@ -134,12 +192,15 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
         HeaderIn::Pair(name, value) => Header { name, value },
     });
     let limits = bag.max_inflight_deliveries.is_some() || bag.delivery_timeout_secs.is_some();
+    let literal = header
+        .as_ref()
+        .is_some_and(|h| matches!(h.value, Value::Literal(_)));
     Ok(Parsed {
         url: bag.url,
         header,
         timeout_secs: bag.delivery_timeout_secs,
         max_inflight: bag.max_inflight_deliveries,
-        older: limits || pair,
+        older: limits || pair || literal,
     })
 }
 
@@ -152,12 +213,14 @@ struct Canonical<'a> {
 }
 
 /// In custody: an older bag's URL userinfo and its 1.x literal header value are credentials.
-pub fn canonical(url: &str, header: Option<&Header>) -> SecureVec {
+pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, sonic_rs::Error> {
     let bag = Canonical {
         url,
         auth_header: header,
     };
-    SecureVec::from(sonic_rs::to_vec(&bag).unwrap_or_default())
+    let mut json = SecureVec::new();
+    sonic_rs::to_writer_io(&mut json, &bag)?;
+    Ok(json)
 }
 
 /// Header names the sink's request states itself (framing and connection fields): a configured one could desync
@@ -179,21 +242,28 @@ pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connec
 /// Why an auth header cannot be sent: its name is not an RFC 9110 token, or its value holds a control byte other
 /// than tab.
 pub const NOT_HTTP: &str = "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header";
+/// Why an otherwise valid name is refused in both current and legacy settings.
+pub const CONFLICTING_NAME: &str = "settings.auth_header.name conflicts with a webhook request field (content-type, idempotency-key, or authorization when the URL supplies Basic authentication); rename or remove the header";
+
+pub fn conflicting_name(name: &str, basic: bool) -> bool {
+    name.eq_ignore_ascii_case("content-type")
+        || name.eq_ignore_ascii_case("idempotency-key")
+        || (basic && name.eq_ignore_ascii_case("authorization"))
+}
 
 fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 /// Whether a header value's bytes can be sent: tab, space, visible ASCII and non-ASCII, no other control byte.
-fn value_builds(value: &[u8]) -> bool {
+pub fn value_builds(value: &[u8]) -> bool {
     value
         .iter()
         .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f))
 }
 
-/// What is wrong with the header, `value` being the bytes when they are known (a literal, or a secret `open`
-/// fetched); a handle `check` cannot resolve is judged by its name alone.
-pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<&'static str> {
+/// What is wrong with a header's name or literal value before resolving any handle.
+pub fn unbuildable(header: &Header) -> Option<&'static str> {
     let name = header.name.as_bytes();
     if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
         return Some(FRAMING_NAME);
@@ -201,10 +271,8 @@ pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<&'static str
     if name.is_empty() || name.len() > usize::from(u16::MAX) || !name.iter().all(|b| token(*b)) {
         return Some(NOT_HTTP);
     }
-    let known = match (&header.value, value) {
-        (_, Some(v)) => Some(v),
-        (Value::Literal(s), None) => Some(s.as_bytes()),
-        (Value::Secret(_), None) => None,
-    };
-    known.filter(|v| !value_builds(v)).map(|_| NOT_HTTP)
+    match &header.value {
+        Value::Literal(text) if !value_builds(text.as_bytes()) => Some(NOT_HTTP),
+        _ => None,
+    }
 }

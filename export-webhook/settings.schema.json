@@ -7,10 +7,10 @@
   "properties": {
     "url": {
       "type": "string",
-      "description": "The webhook target, http:// or https://. The operator may write a secret reference (env, file or module); core resolves it to this plain string before the sink sees it. Core's egress policy and transport judgement decide whether the destination is allowed. A userinfo becomes an Authorization: Basic header; an ambiguous URL (an @ after the host) is refused."
+      "description": "The webhook target, http:// or https://. The operator may write a secret reference (env, file or module); core resolves it to this plain string before the sink sees it. Core's egress policy and transport judgement decide whether the destination is allowed. Userinfo can supply an Authorization: Basic header. A literal @ must appear within the authority of the original http:// or https:// URL. The plugin removes userinfo and fragments from the request destination."
     },
     "auth_header": {
-      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. The name must be an HTTP token other than a framing or connection field. 1.x's [name, value] string pair is read and converted.",
+      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. Names are case-insensitive. The name must be an HTTP token other than a framing or connection field. The plugin refuses content-type and idempotency-key, and refuses authorization when the URL supplies a Basic field. The 1.x pair and literal value forms are converted, with historically unbuildable headers omitted.",
       "oneOf": [
         { "type": "null" },
         {
@@ -18,7 +18,7 @@
           "additionalProperties": false,
           "required": ["name", "value"],
           "properties": {
-            "name": { "type": "string", "minLength": 1, "maxLength": 65535 },
+            "name": { "type": "string" },
             "value": {
               "oneOf": [
                 {
@@ -37,7 +37,7 @@
           "minItems": 2,
           "maxItems": 2,
           "prefixItems": [
-            { "type": "string", "minLength": 1, "maxLength": 65535 },
+            { "type": "string" },
             {
               "oneOf": [
                 {
@@ -55,14 +55,44 @@
       ]
     },
     "delivery_timeout_secs": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 1,
+      "maximum": 600,
       "description": "1.x only: converted by open into core's limits.timeout_ms and removed from the bag."
     },
     "max_inflight_deliveries": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 0,
+      "maximum": 65535,
       "description": "1.x only: converted by open into core's limits.max_inflight and removed from the bag."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["auth_header"],
+        "properties": {
+          "auth_header": {
+            "type": "object",
+            "properties": { "value": { "type": "object" } }
+          },
+          "delivery_timeout_secs": { "type": "null" },
+          "max_inflight_deliveries": { "type": "null" }
+        }
+      },
+      "then": {
+        "properties": {
+          "auth_header": {
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "maxLength": 65535,
+                "not": { "pattern": "[^A-Za-z0-9!#$%&'*+.^_`|~-]" }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
