@@ -7,7 +7,7 @@
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::fail::refused;
-use busbar_plugin_test::suites::harness::Harness;
+use busbar_plugin_test::suites::harness::{Harness, OpenError};
 use busbar_plugin_test::suites::{self, MigrateExpect};
 use busbar_plugin_test::FakeNeeds;
 
@@ -124,14 +124,35 @@ fn a_current_bag_with_an_unbuildable_header_is_refused() {
 }
 
 #[test]
+fn a_current_bag_with_an_unusable_resolved_header_value_is_refused() {
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"Bearer fixture\x7f");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    let bag = operator(URL);
+    h.check("records", &bag)
+        .expect("the header name is valid before the value is resolved");
+    let Err(OpenError::Config { code, text, .. }) = h.open_export("records", &bag) else {
+        panic!("the resolved value must be refused as a config error");
+    };
+    assert_eq!(code, refused::R_CONFIG);
+    assert!(text.starts_with("settings.auth_header cannot be sent as an HTTP header"));
+    assert!(!text.contains("Bearer fixture"));
+}
+
+#[test]
 fn a_timeout_core_would_refuse_is_refused_here_with_its_key_named() {
     let bag = br#"{"url":"https://hooks.example/","delivery_timeout_secs":3600}"#;
-    suites::migrate(
-        &PLUGIN,
-        bag,
-        FakeNeeds::new(),
-        MigrateExpect::Refused(refused::R_CONFIG),
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("the image is admitted");
+    let Err(OpenError::Config { code, text, .. }) = h.open_converting("migrate", bag) else {
+        panic!("the legacy timeout must be refused as a config error");
+    };
+    assert_eq!(code, refused::R_CONFIG);
+    assert!(
+        text.starts_with("settings.delivery_timeout_secs must be <= 600:"),
+        "{text}"
     );
+    assert!(h.settled("migrate").is_none());
+    assert!(h.records().is_empty());
 }
 
 #[test]
