@@ -10,9 +10,11 @@
 //! custody. The sink states the one endpoint it will FETCH, POSTs each line of a `logs` batch as the compact JSON
 //! line it is, with `content-type: application/json`, the URL's userinfo as `Authorization: Basic` (the userinfo
 //! never rides in the URL), the instance's optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`
-//! (the prefix an HMAC keyed by the deployment id over the target URL), and
-//! answers how many lines (a prefix) the receiver took. A 2xx is the receiver's receipt (ACCEPTED, the default
-//! custody).
+//! (the prefix an HMAC keyed by the deployment id over the target URL). A 2xx is the receiver's receipt
+//! (ACCEPTED, the default custody). The ACK counts the consumed prefix, including permanent drops and empty
+//! records. Core keeps the ID for a whole-set retry and assigns a fresh ID to the suffix after a partial ACK.
+//! A retryable HTTP status and any valid `Retry-After` delta-seconds reach core as failure facts only when the
+//! sink stops before consuming a record.
 //!
 //! **Settings** (`open` is the migration, IF §47): `url` (a reference-capable plain value) and `auth_header`
 //! (`{ name, value }`, the value a secret). 1.x's `delivery_timeout_secs` and `max_inflight_deliveries` are

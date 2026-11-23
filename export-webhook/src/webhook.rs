@@ -4,7 +4,7 @@
 //! The instance: `open` (with its own conversion), `check`, `describe` and `deliver`.
 
 use busbar_plugin_abi::export::{self, Export};
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_abi::fail::{failed, refused, Fail};
 use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need::{self as step, Fetch};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
@@ -163,7 +163,7 @@ fn auth_of(mut h: Header) -> Auth {
 
 impl Export for Webhook {
     /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <prefix>-<delivery>-<i>` on every
-    /// one; `ACK{accepted}` for the prefix the receiver took. No own retry, no CUSTODY (a 2xx is ACCEPTED).
+    /// one. `ACK{accepted}` counts the consumed prefix, including permanent drops and empty records.
     async fn deliver(
         &self,
         h: &'static Host,
@@ -211,18 +211,31 @@ impl Export for Webhook {
         }
         batch.with(|bytes| post::check(bytes, lines))?;
         let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        let mut body = SecureVec::new();
         for i in 0u64.. {
-            // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
-            // one line a POST's await needs is copied into custody here and wiped when that POST is answered.
-            let Some((line, next)) = batch.with(|bytes| {
-                post::line_at(bytes, at)
-                    .map(|line| line.map(|(body, next)| (SecureVec::from(body), next)))
-            })?
-            else {
-                break;
+            // A `ChainBytes` read ends with the closure. Keep the current line in custody across the POST,
+            // and reuse the wiped buffer for subsequent lines.
+            let next = batch.with(|bytes| {
+                let Some((line, next)) = post::line_at(bytes, at)? else {
+                    return Ok(None);
+                };
+                body.extend(line).map_err(|_| {
+                    Fail::failed_because(
+                        failed::F_INTERNAL,
+                        "the request-log webhook could not buffer the request body",
+                    )
+                })?;
+                Ok(Some(next))
+            });
+            at = match next {
+                Ok(Some(next)) => next,
+                Ok(None) => break,
+                Err(fail) => {
+                    stop = Some(fail);
+                    break;
+                }
             };
-            at = next;
-            if line.is_empty() {
+            if body.is_empty() {
                 // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
                 accepted += 1;
                 continue;
@@ -235,14 +248,16 @@ impl Export for Webhook {
                 method: "POST",
                 url: &self.target.url,
                 headers: &headers[..=stated],
-                body: &line,
+                body: &body,
                 max_body: post::RESPONSE_CAP,
                 trust: TrustHandle::NONE,
                 cert: None,
                 egress: egress::OPEN_WEB,
             };
             // Status only (core 3.0): the host discards the receiver's body, whatever its length.
-            match step::fetch_status(&request).await {
+            let answer = step::fetch_status(&request).await;
+            body.clear();
+            match answer {
                 Err(e) => {
                     stop = Some(post::step_fail(&self.target.log, e));
                     break;

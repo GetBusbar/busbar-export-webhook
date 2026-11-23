@@ -3,10 +3,10 @@
 
 //! What becomes of a batch: the lines, the verdict on each POST's answer, and the answer `deliver` gives core.
 //!
-//! The sink has no retry, no timer and no queue (IF §12.3): a line the receiver took is `accepted`; a line it
-//! refused for good is dropped with BUSBAR-7071 (and counts toward the prefix, as 1.5.5 dropped it); a failure
-//! that may pass (a transport error, 408, 425, 429, 5xx) stops the batch, and core decides whether to resend the
-//! rest under the same `delivery` with `attempt` + 1.
+//! The sink counts consumed records in the ACK prefix, including empty records and permanent drops (BUSBAR-7071).
+//! A transport error or an HTTP 408, 425, 429 or 5xx stops the batch. Core owns backoff and retry decisions
+//! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
+//! to the suffix after a positive partial ACK.
 
 use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
@@ -75,8 +75,8 @@ pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
 const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
 
 /// The `Idempotency-Key` of every line of delivery `delivery`, up to the line's index: `<prefix hex>-<delivery
-/// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` names the line across resends; the
-/// prefix scopes it to one deployment and one destination.
+/// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` stays stable on a whole-set
+/// resend. The prefix scopes it to one deployment and one destination.
 pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(32 + 1 + 16 + 1 + 20);
@@ -88,12 +88,11 @@ pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
 }
 
 /// The instance's key prefix: the first 16 bytes of `HMAC-SHA256(key = deployment id, data = KEY_DOMAIN 0x00
-/// url)`, `url` being the canonical target (DES-347 r3 §2, PM amendment B: scoped per destination, no ABI
-/// change). The deployment id is the HMAC key, so the header never reveals it and no receiver can join it with
-/// an opted-in `deployment_id` field. `mac` is the host's HMAC-SHA256.
+/// url)`, with the canonical FETCH destination as `url` (DES-347 r3 §2, PM amendment B). `mac` is the host's
+/// HMAC-SHA256. Keep its input in secure custody because the destination may contain a credential.
 ///
 /// While the deployment id is unreadable (boot steps 2a/2b, `--check-config`), the answer is F_BUSY with
-/// Retry-After 1 s, which charges no attempt; the sink never falls back to the bare `delivery` (§2.1).
+/// Retry-After 1 s (§2.1).
 pub fn prefix_for(
     deployment: Option<[u8; 16]>,
     mac: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
@@ -106,21 +105,23 @@ pub fn prefix_for(
         )
         .with_fact(fact::FACT_RETRY_AFTER_S, 1));
     };
-    let mut scope = Vec::with_capacity(KEY_DOMAIN.len() + 1 + url.len());
+    let key_error = || {
+        Fail::failed_because(
+            failed::F_INTERNAL,
+            "the request-log webhook could not derive its delivery key",
+        )
+    };
+    let mut scope =
+        SecureVec::with_capacity(KEY_DOMAIN.len() + 1 + url.len()).map_err(|_| key_error())?;
     scope.extend_from_slice(KEY_DOMAIN);
-    scope.push(0);
+    scope.extend_from_slice(&[0]);
     scope.extend_from_slice(url.as_bytes());
     mac(&deployment, &scope)
         .and_then(|mac| {
             mac.get(..16)
                 .and_then(|head| <[u8; 16]>::try_from(head).ok())
         })
-        .ok_or_else(|| {
-            Fail::failed_because(
-                failed::F_INTERNAL,
-                "the request-log webhook could not derive its delivery key",
-            )
-        })
+        .ok_or_else(key_error)
 }
 
 /// What the receiver's answer means for one line.
@@ -130,21 +131,23 @@ pub enum Verdict {
     Sent,
     /// A status that will not pass on a resend: the line is dropped and warned (BUSBAR-7071).
     Dropped(u16),
-    /// A status that may pass (408, 425, 429, 5xx): the batch stops here. `retry_after_s` is the receiver's
-    /// `Retry-After` in seconds, as it said it.
+    /// A retryable status (408, 425, 429, 5xx) stops the batch. `retry_after_s` is the parsed delta-seconds.
     Retry {
         status: u16,
         retry_after_s: Option<u64>,
     },
 }
 
-/// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
+/// The `Retry-After` header as delta-seconds: ASCII digits with optional surrounding HTTP whitespace.
 fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
-    headers
+    let (_, value) = headers
         .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| std::str::from_utf8(v).ok())
-        .and_then(|v| v.trim().parse().ok())
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+    let value = std::str::from_utf8(value).ok()?.trim_matches([' ', '\t']);
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
@@ -158,13 +161,12 @@ pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
     }
 }
 
-/// The Fail a stopped batch carries: the receiver's status and `Retry-After` as facts, never a decision.
+/// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy.
 pub fn upstream_fail(target: &str, status: u16, retry_after_s: Option<u64>) -> Fail {
     let fail = Fail::failed_because(
         failed::F_UPSTREAM,
         format!("request-log webhook {target} answered status {status}"),
     )
-    .with_error(NON_2XX)
     .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
     match retry_after_s {
         Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
@@ -204,8 +206,8 @@ pub fn step_fail(target: &str, e: NeedErr) -> Fail {
     }
 }
 
-/// `deliver`'s answer: `ACK{accepted}` (a prefix; no CUSTODY, so ACCEPTED: a 2xx is the receiver's receipt). A
-/// batch that stopped before its first line was taken answers the stop's Fail instead, so core backs off.
+/// `ACK{accepted}` carries the count of consumed records. A stop's failure and any facts go to core only
+/// when the batch stops before consuming a record.
 pub fn answer(accepted: u64, stop: Option<Fail>) -> Result<Reply, Fail> {
     if accepted == 0 {
         if let Some(fail) = stop {

@@ -20,16 +20,22 @@ batching, the delivery's identity, the retry schedule and breaker, the per-deliv
 For each line the plugin sends `content-type: application/json`, the URL's userinfo as `Authorization: Basic`
 (a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`.
 `<prefix>` is 32 hex digits of HMAC-SHA256 keyed by the deployment id over the target URL: it scopes the key to one
-deployment and one destination and never reveals the id. `<delivery>` is core's id for the line set in 16 hex digits
-(a resend keeps it), and `<line>` is the line's index in it. Until the deployment is stamped (during boot, and under
-`--check-config`) the sink answers busy with Retry-After 1 s and sends nothing. It answers
-`ACK{accepted}`, the prefix the receiver took; a 2xx is the receiver's receipt (custody ACCEPTED, the default).
+deployment and one destination. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
+record's index in that set. A delivery before the deployment is stamped returns F_BUSY with Retry-After 1 s
+and sends nothing. A 2xx is the receiver's receipt (custody ACCEPTED, the default). `ACK{accepted}` counts the
+consumed prefix, including permanent drops and empty records.
 
-- A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. Core resends the rest under
-  the same `delivery` with `attempt` + 1, on its backoff, honouring `Retry-After` (stated to core as a fact).
+- A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. With no records consumed,
+  the sink reports the failure and any facts. For a retryable HTTP status, those facts include the status
+  and a valid `Retry-After` value. The sink reads delta-seconds only, as ASCII digits that fit in an unsigned
+  64-bit integer, with optional surrounding spaces or tabs. Core applies its retry policy and keeps the
+  delivery ID when it resends the whole set.
+- After consuming any records, the sink reports only the prefix count on a stop. Core uses its own backoff and
+  assigns a fresh delivery ID to the remaining records. Both a whole-set retry and a suffix delivery increment
+  `attempt`.
 - Any other non-2xx answer drops that one line and warns BUSBAR-busbar-export-webhook-7071.
-- A target the host refuses (egress policy or transport judgement) fails the delivery REFUSED, code
-  BUSBAR-busbar-export-webhook-7070; the operator fixes `url` and reloads.
+- A target the host refuses (egress policy or transport judgement) returns REFUSED with
+  BUSBAR-busbar-export-webhook-7070 when the prefix is empty. Fix `url` and reload.
 
 Diagnostics are documented in [docs/diagnostics.json](docs/diagnostics.json).
 
@@ -48,12 +54,16 @@ The delivery timeout and the in-flight bound are core's `limits` (`timeout_ms`, 
 
 Security notes:
 
-- A `user:pass@` in the url is not sent in the url: it becomes an `Authorization: Basic` header.
-- An ambiguous url is refused: an `@` after the host (a credential holding an unescaped `/`, `?` or `#`) would be
-  read as the host. Percent-encode the credential.
-- An `auth_header` that cannot be sent (an invalid name or value) is refused, as is one named for a framing or
-  connection field (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`,
-  `keep-alive`, `proxy-connection`). A refusal names the field, never the value.
+- The URL's userinfo is removed from the destination and sent as an `Authorization: Basic` header.
+- A URL with credentials must use the conventional `https://` or `http://` authority spelling. An `@` after
+  the authority is refused. Percent-encode reserved delimiters in credentials.
+- URL fragments are removed from the destination used for FETCH and the idempotency key. Existing settings
+  with a fragment get a new key prefix while posting to the same path and query.
+- Current settings refuse an `auth_header` with an invalid name or value or a framing or connection field
+  name (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`,
+  `keep-alive`, `proxy-connection`). Current and older settings both refuse `auth_header` names that
+  duplicate a plugin-generated header, regardless of case. This covers `Content-Type`, `Idempotency-Key` and
+  `Authorization` when the URL produces a Basic header. A refusal names the field and omits its value.
 - Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as
   `/***` and a query as `?***`.
 
