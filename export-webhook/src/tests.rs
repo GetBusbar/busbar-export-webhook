@@ -349,7 +349,7 @@ fn keys_are_scoped_by_deployment_and_destination() {
     assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
 }
 
-/// The key never reveals the deployment id, as bytes or as hex.
+/// The key omits the raw deployment ID and its hex encoding.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
@@ -398,39 +398,49 @@ fn the_verdict_table() {
             }
         );
     }
-    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
-    assert_eq!(
-        post::verdict(429, &after),
-        Verdict::Retry {
-            status: 429,
-            retry_after_s: Some(30)
-        }
-    );
-    let date = [(
-        "retry-after".to_owned(),
-        SecureVec::from(&b"Wed, 21 Oct 2026 07:28:00 GMT"[..]),
-    )];
-    assert_eq!(
-        post::verdict(503, &date),
-        Verdict::Retry {
-            status: 503,
-            retry_after_s: None
-        }
-    );
+}
+
+#[test]
+fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
+    let cases: &[(&[u8], Option<u64>)] = &[
+        (b"0", Some(0)),
+        (b" \t0030\t ", Some(30)),
+        (b"18446744073709551615", Some(u64::MAX)),
+        (b"18446744073709551616", None),
+        (b"", None),
+        (b" \t", None),
+        (b"+30", None),
+        (b"-30", None),
+        (b"3 0", None),
+        (b"30, 60", None),
+        (b"30\r\n", None),
+        (b"30\xc2\xa0", None),
+        (b"\xd9\xa3", None),
+        (b"\xff", None),
+        (b"Wed, 21 Oct 2026 07:28:00 GMT", None),
+    ];
+    for &(value, expected) in cases {
+        let headers = [("Retry-After".to_owned(), SecureVec::from(value))];
+        assert_eq!(
+            post::verdict(429, &headers),
+            Verdict::Retry {
+                status: 429,
+                retry_after_s: expected
+            },
+            "{value:?}"
+        );
+    }
 }
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_abi::fail::{fact, failed};
     let stop = || post::upstream_fail("https://h.example", 429, Some(30));
-    // Nothing taken: the stop's Fail, with the receiver's facts and the declared number.
+    // An empty prefix returns the stop's failure and the receiver's facts.
     let Err(fail) = post::answer(0, Some(stop())) else {
         panic!("a stop before the first line is the stop's Fail");
     };
-    assert_eq!(
-        (fail.code(), fail.error()),
-        (failed::F_UPSTREAM, post::NON_2XX)
-    );
+    assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
     let facts: Vec<(u32, u64)> = fail.facts().collect();
     assert_eq!(
         facts,
@@ -439,7 +449,7 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
-    // A prefix taken: ACK{n}, the stop is core's to meet on the resend.
+    // A positive prefix returns only ACK{accepted}.
     assert!(post::answer(3, Some(stop())).is_ok());
     assert!(post::answer(0, None).is_ok());
 }
