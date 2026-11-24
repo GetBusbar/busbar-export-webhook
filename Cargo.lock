@@ -316,6 +316,7 @@ dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
  "busbar-plugin-test",
+ "itoa",
  "percent-encoding",
  "serde",
  "sonic-rs",
