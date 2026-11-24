@@ -217,8 +217,9 @@ fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
 }
 
 /// The `Idempotency-Key` of line `i`, as `deliver` builds it: the delivery's stem, then the index.
-fn key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
-    format!("{}{i}", post::key_stem(prefix, delivery))
+fn key(prefix: &[u8; 16], delivery: u64, i: u32) -> String {
+    let mut key = post::DeliveryKey::new(&post::hex_prefix(prefix), delivery);
+    std::str::from_utf8(key.line(i)).unwrap().to_owned()
 }
 
 #[test]
@@ -282,7 +283,7 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
         .expect("records")
         .into_iter()
         .enumerate()
-        .map(|(i, line)| (key(&prefix, 0x29, i as u64), line))
+        .map(|(i, line)| (key(&prefix, 0x29, i as u32), line))
         .collect();
     let want: Vec<(String, &[u8])> = PINNED_LINES
         .iter()
@@ -330,10 +331,13 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
         key(&prefix, 0x29, 0),
         format!("{}-0000000000000029-0", hex(&prefix))
     );
-    assert_eq!(
-        key(&prefix, u64::MAX, 7),
-        format!("{}-ffffffffffffffff-7", hex(&prefix))
-    );
+    let mut delivery = post::DeliveryKey::new(&post::hex_prefix(&prefix), u64::MAX);
+    for index in [0, 9, 10, 99, 100, u32::MAX, 7] {
+        assert_eq!(
+            delivery.line(index),
+            format!("{}-ffffffffffffffff-{index}", hex(&prefix)).as_bytes()
+        );
+    }
 }
 
 /// The same forced delivery id under two deployments, or two destinations, gives distinct keys.

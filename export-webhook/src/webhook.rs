@@ -11,7 +11,6 @@ use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
-use std::fmt::Write as _;
 
 use crate::config::{self, Header, Parsed, Value};
 use crate::migrate::{self, Settled};
@@ -41,7 +40,7 @@ pub struct Webhook {
     auth: Option<Auth>,
     settled: Settled,
     /// The `Idempotency-Key` prefix, once the deployment id is readable.
-    prefix: std::sync::OnceLock<[u8; 16]>,
+    prefix: std::sync::OnceLock<[u8; 32]>,
 }
 
 /// A refusal of the settings: the field is named, the value never.
@@ -136,9 +135,9 @@ impl Open for Webhook {
 impl Webhook {
     /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
     /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
-    fn prefix(&self, h: &'static Host) -> Result<[u8; 16], Fail> {
+    fn prefix(&self, h: &'static Host) -> Result<&[u8; 32], Fail> {
         if let Some(prefix) = self.prefix.get() {
-            return Ok(*prefix);
+            return Ok(prefix);
         }
         let prefix = post::prefix_for(
             h.deployment_id().map(|id| id.0),
@@ -149,7 +148,7 @@ impl Webhook {
             },
             &self.target.url,
         )?;
-        Ok(*self.prefix.get_or_init(|| prefix))
+        Ok(self.prefix.get_or_init(|| post::hex_prefix(&prefix)))
     }
 }
 
@@ -182,8 +181,7 @@ impl Export for Webhook {
                 "this sink carries only the logs stream",
             ));
         }
-        let mut key = post::key_stem(&self.prefix(h)?, delivery);
-        let stem = key.len();
+        let mut key = post::DeliveryKey::new(self.prefix(h)?, delivery);
         let fetched;
         let auth = match &self.auth {
             Some(Auth { name, source }) => Some((
@@ -214,14 +212,10 @@ impl Export for Webhook {
         }
         batch.with(|bytes| post::check(bytes, lines))?;
         let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
-        for i in 0u64.. {
-            // The batch is the host's and is read in place. A `ChainBytes` read cannot outlive its closure, so the
-            // one line a POST's await needs is copied into custody here and wiped when that POST is answered.
-            let Some((line, next)) = batch.with(|bytes| {
-                post::line_at(bytes, at)
-                    .map(|line| line.map(|(body, next)| (SecureVec::from(body), next)))
-            })?
-            else {
+        let mut line = SecureVec::new();
+        for i in 0..lines {
+            // A ChainBytes borrow ends with its closure. Hold just this POST's body across the await.
+            let Some(next) = batch.with(|bytes| post::copy_line(bytes, at, &mut line))? else {
                 break;
             };
             at = next;
@@ -230,10 +224,8 @@ impl Export for Webhook {
                 accepted += 1;
                 continue;
             }
-            key.truncate(stem);
-            let _ = write!(key, "{i}");
             let mut headers = fixed;
-            headers[stated] = ("idempotency-key", key.as_bytes());
+            headers[stated] = ("idempotency-key", key.line(i));
             let request = Fetch {
                 method: "POST",
                 url: &self.target.url,
@@ -245,7 +237,9 @@ impl Export for Webhook {
                 egress: egress::OPEN_WEB,
             };
             // Status only (core 3.0): the host discards the receiver's body, whatever its length.
-            match step::fetch_status(&request).await {
+            let answer = step::fetch_status(&request).await;
+            line.clear();
+            match answer {
                 Err(e) => {
                     stop = Some(post::step_fail(&self.target.log, e));
                     break;
