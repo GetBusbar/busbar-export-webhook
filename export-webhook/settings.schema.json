@@ -58,13 +58,13 @@
       "type": ["integer", "null"],
       "minimum": 1,
       "maximum": 600,
-      "description": "Legacy key. Open moves a numeric value to core's limits.timeout_ms and removes the key. Null removes the key without setting a limit or relaxing current header validation."
+      "description": "Legacy key. The plugin removes it from the settings rewrite and reports a numeric value in milliseconds as timeout_ms in CORE_CFG(LIMITS). At the pinned core revision, ConvertUnstamped accepts that record and Canonical open for stamped deployments refuses it even if plugin CHECK passes. After conversion, canonical serving uses core's default 30-second deadline. Null removes the key without setting a limit or relaxing current header validation."
     },
     "max_inflight_deliveries": {
       "type": ["integer", "null"],
       "minimum": 0,
       "maximum": 65535,
-      "description": "Legacy key. Open moves a numeric value to core's limits.max_inflight and removes the key. Null removes the key without setting a limit or relaxing current header validation."
+      "description": "Legacy key. The plugin removes it from the settings rewrite and reports a numeric value as max_inflight in CORE_CFG(LIMITS), converting zero to one. At the pinned core revision, ConvertUnstamped accepts that record and Canonical open for stamped deployments refuses it even if plugin CHECK passes. After conversion, core's canonical serving path uses a fixed queue bound and processes one delivery call at a time per instance. Null removes the key without setting a limit or relaxing current header validation."
     }
   },
   "allOf": [
