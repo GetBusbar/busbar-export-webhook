@@ -444,21 +444,14 @@ fn a_failed_mac_never_sends_an_unscoped_key() {
 
 #[test]
 fn the_verdict_table() {
-    let none: [(String, SecureVec); 0] = [];
-    assert_eq!(post::verdict(200, &none), Verdict::Sent);
-    assert_eq!(post::verdict(204, &none), Verdict::Sent);
-    assert_eq!(post::verdict(299, &none), Verdict::Sent);
+    assert_eq!(post::verdict(200), Verdict::Sent);
+    assert_eq!(post::verdict(204), Verdict::Sent);
+    assert_eq!(post::verdict(299), Verdict::Sent);
     for dropped in [301, 400, 401, 403, 404, 410, 413, 422] {
-        assert_eq!(post::verdict(dropped, &none), Verdict::Dropped(dropped));
+        assert_eq!(post::verdict(dropped), Verdict::Dropped);
     }
     for stops in [408, 425, 429, 500, 502, 503, 504, 599] {
-        assert_eq!(
-            post::verdict(stops, &none),
-            Verdict::Retry {
-                status: stops,
-                retry_after_s: None
-            }
-        );
+        assert_eq!(post::verdict(stops), Verdict::Retry);
     }
 }
 
@@ -483,23 +476,22 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
     ];
     for &(value, expected) in cases {
         let headers = [("Retry-After".to_owned(), SecureVec::from(value))];
-        assert_eq!(
-            post::verdict(429, &headers),
-            Verdict::Retry {
-                status: 429,
-                retry_after_s: expected
-            },
-            "{value:?}"
-        );
+        let fail = post::upstream_fail("https://h.example", 429, &headers);
+        let seconds = fail
+            .facts()
+            .find(|(key, _)| *key == busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S)
+            .map(|(_, seconds)| seconds);
+        assert_eq!(seconds, expected, "{value:?}");
     }
 }
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_abi::fail::{fact, failed};
-    let stop = || post::upstream_fail("https://h.example", 429, Some(30));
+    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
+    let stop = || post::upstream_fail("https://h.example", 429, &after);
     // An empty prefix returns the stop's failure and the receiver's facts.
-    let Err(fail) = post::answer(0, Some(stop())) else {
+    let Err(fail) = post::stopped(0, stop) else {
         panic!("a stop before the first line is the stop's Fail");
     };
     assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
@@ -511,16 +503,21 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
+    // After a partial delivery the failure is never built.
+    let partial = post::stopped(3, || panic!("a partial ACK needs no failure"));
     // A taken prefix or an empty completed batch answers with exactly one ACK record.
-    for (accepted, stop) in [(3, Some(stop())), (0, None)] {
-        let reply = post::answer(accepted, stop).expect("an ACK reply");
+    for (accepted, reply) in [(3u32, partial), (0, post::ack(0))] {
+        let reply = reply.expect("an ACK reply");
         let mut records = Records::new(reply.as_bytes());
         let record = records
             .next_rec()
             .expect("one reply record")
             .expect("valid framing");
         assert_eq!(record.tag, export::tag::ACK);
-        assert_eq!(record.pod::<Ack>().expect("an ACK body").accepted, accepted);
+        assert_eq!(
+            record.pod::<Ack>().expect("an ACK body").accepted,
+            u64::from(accepted)
+        );
         assert!(records.next_rec().is_none(), "only the ACK is returned");
     }
 }
