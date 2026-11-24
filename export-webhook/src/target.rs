@@ -56,14 +56,15 @@ fn basic(u: &Url) -> Option<SecureVec> {
     if u.username().is_empty() && u.password().is_none() {
         return None;
     }
-    let user = decoded_utf8(u.username())?;
-    let pass = u.password().and_then(decoded_utf8);
-    let mut pair = SecureVec::new();
-    pair.extend_from_slice(&user);
-    pair.extend_from_slice(b":");
-    if let Some(p) = &pass {
-        pair.extend_from_slice(p);
+    // The percent-encoded lengths bound the decoded bytes. Keep the pair in one allocation.
+    let password = u.password().unwrap_or_default();
+    let mut pair = SecureVec::with_capacity(u.username().len() + 1 + password.len())
+        .expect("Basic credential length");
+    if !append_decoded_utf8(&mut pair, u.username()) {
+        return None;
     }
+    pair.extend_from_slice(b":");
+    append_decoded_utf8(&mut pair, password);
     let encoded_len = base64::encoded_len(pair.len(), true).expect("Basic length");
     let mut value = SecureVec::zeroed(encoded_len.checked_add(6).expect("Basic length"));
     value[..6].copy_from_slice(b"Basic ");
@@ -73,14 +74,17 @@ fn basic(u: &Url) -> Option<SecureVec> {
     Some(value)
 }
 
-/// Decode directly into custody, retaining the sink's historical UTF-8 policy.
-fn decoded_utf8(text: &str) -> Option<SecureVec> {
-    let mut decoded = SecureVec::new();
+/// Append directly into custody, wiping the appended bytes if they fail the historical UTF-8 check.
+fn append_decoded_utf8(pair: &mut SecureVec, text: &str) -> bool {
+    let start = pair.len();
     for byte in percent_decode_str(text) {
-        decoded.extend_from_slice(&[byte]);
+        pair.extend_from_slice(&[byte]);
     }
-    std::str::from_utf8(&decoded).ok()?;
-    Some(decoded)
+    if std::str::from_utf8(&pair[start..]).is_err() {
+        pair.truncate(start);
+        return false;
+    }
+    true
 }
 
 /// Check literal `@` against the original authority boundary, before URL normalization.
