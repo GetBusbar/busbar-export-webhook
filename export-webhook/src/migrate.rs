@@ -21,8 +21,8 @@ const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_INFLIGHT: u64 = 65_535;
 
 /// `CORE_CFG(LIMITS, "", {...})`: 1.x's `delivery_timeout_secs` as `timeout_ms` and `max_inflight_deliveries` as
-/// `max_inflight` (0 was effectively 1); no key, no fragment. The refusal names the key, never a value of the
-/// operator's other than the bound.
+/// `max_inflight` (0 was effectively 1); no key, no fragment. A refusal names the key and its bound, never
+/// the operator's value.
 pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
     let timeout_ms = match p.timeout_secs {
         None => None,
@@ -42,7 +42,8 @@ pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
     })
 }
 
-/// The JSON Pointer of the one position a 1.x literal secret can sit in the canonical bag.
+/// The JSON Pointer of the one position a 1.x literal secret can sit in the canonical bag, as the JSON string
+/// `CORE_CFG(LIFT)` carries (quotes included).
 const LIFT_POINTER: &str = "\"/auth_header/value\"";
 
 /// What `open` hands core beside INSTANCE.

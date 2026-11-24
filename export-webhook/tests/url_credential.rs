@@ -2,16 +2,12 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! PLUGIN-URL-CREDENTIAL (pm/triage/PLUGIN-URL-CREDENTIAL.md): a credential written in `settings.url` is either
-//! sent exactly as configured or the settings are refused. Today `target::basic` (src/target.rs:55-75) keeps the
-//! 1.5.5/reqwest reading instead: a username that does not percent-decode to UTF-8 leaves NO `Authorization`, a
-//! password that does not is sent as EMPTY, and a `:` or a control character in the username is encoded into
-//! the Basic pair unrefused. These tests assert the fail-closed rule hook-webrequest already applies
-//! (hook-webrequest/src/settings.rs `target`): `check` and `open` refuse with R_CONFIG, the words name
-//! `settings.url` and carry nothing of the credential, and no FETCH is ever made.
-//!
-//! EXPECTED RED at the pinned revision until the shared rule lands (consolidation step 6); the fix also has to
-//! flip `basic_credentials_keep_webhook_utf8_and_percent_decoding_rules` in src/tests.rs, which pins today's
-//! reading.
+//! sent exactly as configured or the settings are refused. `target::basic` refuses a userinfo whose username or
+//! password does not percent-decode to UTF-8, a `:` in the decoded username, and an ASCII control in either
+//! half (the 1.5.5/reqwest reading omitted or emptied them instead). These tests assert that fail-closed rule,
+//! the one hook-webrequest applies (hook-webrequest/src/settings.rs `target`): `check` and `open` refuse with
+//! R_CONFIG, the words name `settings.url` and carry nothing of the credential, and no FETCH is ever made.
+//! `basic_credentials_are_sent_as_decoded_or_refused` in src/tests.rs covers the same rule at the unit level.
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::fail::refused;
@@ -25,15 +21,15 @@ const CANARY: &str = "canary";
 const MALFORMED: [(&str, &str); 5] = [
     (
         "https://canary%FFuser:canarypw@hooks.example/ingest",
-        "username is not UTF-8 (today: no Authorization at all)",
+        "username is not UTF-8",
     ),
     (
         "https://canaryuser:canarypw%FF@hooks.example/ingest",
-        "password is not UTF-8 (today: sent as an empty password)",
+        "password is not UTF-8",
     ),
     (
         "https://canary%3Auser:canarypw@hooks.example/ingest",
-        "username holds ':' (RFC 7617; today: sent as `canary:user:canarypw`)",
+        "username holds ':' (RFC 7617)",
     ),
     (
         "https://canary%0Auser:canarypw@hooks.example/ingest",

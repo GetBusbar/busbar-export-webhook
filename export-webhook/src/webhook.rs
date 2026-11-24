@@ -50,7 +50,7 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
-/// Add the field name to the SDK's classification of a failed OPEN secret lookup.
+/// Add the field name to the SDK's classification of a failed secret lookup (at open or on a delivery).
 pub(super) fn auth_lookup_fail(error: NeedErr) -> Fail {
     let fail = Fail::from(error);
     let text = format!(
@@ -222,7 +222,7 @@ impl Export for Webhook {
                 name.as_str(),
                 match source {
                     Source::Handle(handle) => {
-                        fetched = step::secret(*handle).await?;
+                        fetched = step::secret(*handle).await.map_err(auth_lookup_fail)?;
                         if !config::value_builds(&fetched) {
                             return Err(config_refused(config::NOT_HTTP));
                         }
