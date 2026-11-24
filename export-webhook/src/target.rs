@@ -28,6 +28,8 @@ pub struct Target {
 pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
 /// Why a URL with a literal `@` is refused.
 pub const AMBIGUOUS: &str = "settings.url is ambiguous: a literal `@` must be in an http:// or https:// authority; percent-encode the credential";
+/// Why a userinfo is refused: it cannot be an `Authorization: Basic` credential as written (the words never carry it).
+pub const CREDENTIAL: &str = "settings.url userinfo cannot be sent as an Authorization: Basic credential as written (RFC 7617: no ':' in the user name, no control characters, UTF-8); percent-encode it correctly or remove it";
 
 /// A usable target as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is
 /// `/***`, a query `?***`, a fragment is dropped.
@@ -50,41 +52,61 @@ fn masked(u: &Url) -> String {
 }
 
 /// The `authorization` value a userinfo becomes: `Basic ` and the padded standard base64 of `user:password`, each
-/// percent-decoded and kept only when UTF-8 (a username that is not leaves no field; a password that is not is
-/// left out). `None` when the URL carries no userinfo.
-fn basic(u: &Url) -> Option<SecureVec> {
+/// percent-decoded. `Ok(None)` when the URL carries no userinfo. A userinfo that cannot be sent as written (a half
+/// that is not UTF-8, a `:` in the decoded username, any ASCII control) is refused, never dropped or shortened
+/// (RFC 7617).
+fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
     if u.username().is_empty() && u.password().is_none() {
-        return None;
+        return Ok(None);
     }
     // The percent-encoded lengths bound the decoded bytes. Keep the pair in one allocation.
     let password = u.password().unwrap_or_default();
-    let mut pair = SecureVec::with_capacity(u.username().len() + 1 + password.len())
-        .expect("Basic credential length");
-    if !append_decoded_utf8(&mut pair, u.username()) {
-        return None;
-    }
+    let capacity = u
+        .username()
+        .len()
+        .checked_add(1)
+        .and_then(|n| n.checked_add(password.len()))
+        .ok_or(CREDENTIAL)?;
+    let mut pair = SecureVec::with_capacity(capacity).map_err(|_| CREDENTIAL)?;
+    append_decoded(&mut pair, u.username(), true)?;
     pair.extend_from_slice(b":");
-    append_decoded_utf8(&mut pair, password);
-    let encoded_len = base64::encoded_len(pair.len(), true).expect("Basic length");
-    let mut value = SecureVec::zeroed(encoded_len.checked_add(6).expect("Basic length"));
+    append_decoded(&mut pair, password, false)?;
+    let encoded_len = base64::encoded_len(pair.len(), true).ok_or(CREDENTIAL)?;
+    let total = encoded_len.checked_add(6).ok_or(CREDENTIAL)?;
+    let mut value = SecureVec::zeroed(total);
     value[..6].copy_from_slice(b"Basic ");
     STANDARD
         .encode_slice(&pair, &mut value[6..])
-        .expect("exact Basic buffer");
-    Some(value)
+        .map_err(|_| CREDENTIAL)?;
+    Ok(Some(value))
 }
 
-/// Append directly into custody, wiping the appended bytes if they fail the historical UTF-8 check.
-fn append_decoded_utf8(pair: &mut SecureVec, text: &str) -> bool {
+/// Append directly into custody. The appended bytes must be UTF-8 and free of ASCII controls (and, for the
+/// username, of `:`); otherwise they are wiped and the credential is refused.
+fn append_decoded(pair: &mut SecureVec, text: &str, username: bool) -> Result<(), &'static str> {
     let start = pair.len();
     for byte in percent_decode_str(text) {
         pair.extend_from_slice(&[byte]);
     }
-    if std::str::from_utf8(&pair[start..]).is_err() {
+    let decoded = &pair[start..];
+    if std::str::from_utf8(decoded).is_err()
+        || decoded.iter().any(u8::is_ascii_control)
+        || (username && decoded.contains(&b':'))
+    {
         pair.truncate(start);
-        return false;
+        return Err(CREDENTIAL);
     }
-    true
+    Ok(())
+}
+
+/// Raw tab, CR or LF in an authority holding userinfo: the URL parser would silently drop them.
+fn dropped_control_in_userinfo(text: &str) -> bool {
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let authority = rest
+        .split(|c| matches!(c, '/' | '\\' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 
 /// Check literal `@` against the original authority boundary, before URL normalization.
@@ -106,6 +128,9 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
     if ambiguous_as_written(text) {
         return Err(AMBIGUOUS);
     }
+    if dropped_control_in_userinfo(text) {
+        return Err(CREDENTIAL);
+    }
     let u = Url::parse(text).map_err(|_| NOT_URL)?;
     let parts = if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
         Err(NOT_URL)
@@ -124,6 +149,7 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
     // retain only a destination-sized buffer and let the original allocation drop.
     let url = SecureVec::from(String::from(u).into_bytes());
     let (userinfo, host, end, basic, log) = parts?;
+    let basic = basic?;
     let url = if userinfo == host && end == url.len() {
         url
     } else {

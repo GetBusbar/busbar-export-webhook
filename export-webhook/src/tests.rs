@@ -159,32 +159,35 @@ fn a_fragment_leaves_the_normalized_path_and_query_intact() {
 }
 
 #[test]
-fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
+fn basic_credentials_are_sent_as_decoded_or_refused() {
     use base64::Engine as _;
+    // Refused (was fail-open 1.5.5 parity, flipped by ruling R2): non-UTF-8 half, `:` in the user name, controls.
+    for url in [
+        "https://%FF:pw@h.example/",
+        "https://user:%FF@h.example/",
+        "https://u%3Aser:p%3Ass@h.example/",
+        "https://us%00er:pw@h.example/",
+        "https://user:p%0Ass@h.example/",
+        "https://user:p%7Fss@h.example/",
+        "https://us\ter:pw@h.example/",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::CREDENTIAL), "{url}");
+    }
+    assert!(!target::CREDENTIAL.contains("h.example"));
     for (url, expected) in [
-        ("https://%FF:pw@h.example/", None),
-        ("https://user:%FF@h.example/", Some(&b"user:"[..])),
-        (
-            "https://u%3Aser:p%3Ass@h.example/",
-            Some(&b"u:ser:p:ss"[..]),
-        ),
-        ("https://u+ser:p%25ss@h.example/", Some(&b"u+ser:p%ss"[..])),
-        (
-            "https://%C3%A9:%E2%82%AC@h.example/",
-            Some("é:€".as_bytes()),
-        ),
-        ("https://user@h.example/", Some(&b"user:"[..])),
+        ("https://u+ser:p%25ss@h.example/", &b"u+ser:p%ss"[..]),
+        ("https://%C3%A9:%E2%82%AC@h.example/", "é:€".as_bytes()),
+        ("https://user@h.example/", &b"user:"[..]),
+        ("https://user:p%3Ass@h.example/", &b"user:p:ss"[..]),
     ] {
         let target = target::parse(url).expect("target");
         assert_eq!(target.url.as_str(), "https://h.example/");
-        let value: Option<SecureVec> = target.basic;
-        let decoded = value.as_ref().map(|value| {
-            let encoded = value.strip_prefix(b"Basic ").expect("Basic prefix");
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .expect("standard base64")
-        });
-        assert_eq!(decoded.as_deref(), expected);
+        let value: SecureVec = target.basic.expect("basic");
+        let encoded = value.strip_prefix(b"Basic ").expect("Basic prefix");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("standard base64");
+        assert_eq!(decoded, expected);
     }
 }
 
