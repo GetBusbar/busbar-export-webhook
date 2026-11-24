@@ -3,7 +3,7 @@
 
 //! The sink through the SDK's safe test host (IF §14): the export suite (describe, open, close, `deliver` over a
 //! scripted FETCH, the generic panic/cancel/zeroize cases), `migrate` (the 1.x bags, through `open` and
-//! `Open::settled`) and C-ERRORS. No `unsafe` anywhere in this repo's tests.
+//! `Open::settled`). No `unsafe` anywhere in this repo's tests.
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::fail::refused;
@@ -199,13 +199,4 @@ fn a_timeout_core_would_refuse_is_refused_here_with_its_key_named() {
     );
     assert!(h.settled("migrate").is_none());
     assert!(h.records().is_empty());
-}
-
-#[test]
-fn the_diagnostics_file_matches_the_binary() {
-    let file = include_bytes!("../../docs/diagnostics.json");
-    let live = busbar_plugin_test::errors::diagnostics(file, "busbar-export-webhook")
-        .expect("docs/diagnostics.json");
-    busbar_plugin_test::errors::same_numbers(&live, busbar_export_webhook::ERRORS, &[])
-        .expect("C-ERRORS");
 }

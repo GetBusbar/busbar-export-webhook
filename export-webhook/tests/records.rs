@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::export::CUSTODY_ACCEPTED;
+use busbar_plugin_abi::fail::failed;
+use busbar_plugin_abi::need::{egress, need_flag, op};
 use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
 use busbar_plugin_test::suites::harness::Harness;
-use busbar_plugin_test::CallCx;
+use busbar_plugin_test::{CallCx, PortError};
 
 /// The operator's URL, including userinfo for Basic authentication and a receiver-side fragment.
 const OPERATOR_URL: &str = "https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes";
@@ -93,12 +95,11 @@ fn assert_acked(answer: impl std::fmt::Debug, accepted: u64) {
     );
 }
 
-/// The request line `at` of `lines` makes: lines before it are answered 200, the one at `at` is held at its
-/// FETCH and read there.
-fn request_of(lines: &[&[u8]], at: usize) -> Posted {
+/// Answer the preceding POSTs with 200, then inspect the next POST at its FETCH.
+fn request_after(lines: &[&[u8]], preceding_posts: usize) -> Posted {
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"tok-123");
-    for _ in 0..at {
+    for _ in 0..preceding_posts {
         needs.fetch("POST", POSTED_URL, 200, &[], b"");
     }
     let seen = Arc::new(Mutex::new(None));
@@ -114,13 +115,29 @@ fn request_of(lines: &[&[u8]], at: usize) -> Posted {
     got.expect("the FETCH was reached")
 }
 
+#[test]
+fn check_declares_the_canonical_fetch_endpoint() {
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("the image is admitted");
+    h.check("records", &operator()).expect("check accepts");
+    let endpoints = h.declared();
+    let [endpoint] = endpoints.as_slice() else {
+        panic!("expected one CHECK endpoint, got {endpoints:?}");
+    };
+    assert_eq!(endpoint.op, op::FETCH);
+    assert_eq!(endpoint.dest.as_ref(), POSTED_URL);
+    assert_eq!(
+        endpoint.flags,
+        need_flag::TLS_REQUIRED | (egress::OPEN_WEB << need_flag::EGRESS_SHIFT)
+    );
+}
+
 /// PIN: a batch of several records with no newline in a value makes exactly these requests, one per record, in
 /// order, each under its own `Idempotency-Key`.
 #[test]
 fn records_without_a_newline_post_these_exact_requests() {
     let lines: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
     for (at, line) in lines.iter().enumerate() {
-        assert_eq!(request_of(&lines, at), expected(at, line), "record {at}");
+        assert_eq!(request_after(&lines, at), expected(at, line), "record {at}");
     }
 }
 
@@ -134,7 +151,7 @@ fn a_newline_inside_a_value_does_not_split_the_record() {
         br#"{"n":3}"#,
     ];
     for (at, line) in lines.iter().enumerate() {
-        assert_eq!(request_of(&lines, at), expected(at, line), "record {at}");
+        assert_eq!(request_after(&lines, at), expected(at, line), "record {at}");
     }
 }
 
@@ -154,6 +171,50 @@ fn records_with_newlines_are_accepted_even_with_a_large_receiver_body() {
     assert_acked(answer.expect("delivered"), 3);
     assert_eq!(h.seen().len(), 3, "one FETCH per record");
     assert_eq!(h.needs().status_only_fetches(), [POSTED_URL; 3]);
+}
+
+#[test]
+fn an_empty_record_counts_without_a_post_and_the_next_record_keeps_its_index() {
+    let lines: [&[u8]; 3] = [br#"{"n":1}"#, b"", br#"{"n":3}"#];
+    assert_eq!(request_after(&lines, 1), expected(2, lines[2]));
+
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    assert_acked(answer.expect("the whole batch is acknowledged"), 3);
+    assert_eq!(h.seen().len(), 2, "only the nonempty records are posted");
+}
+
+#[test]
+fn a_retryable_first_response_carries_its_status_and_wait_to_core() {
+    let lines: [&[u8]; 2] = [br#"{"n":1}"#, br#"{"n":2}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    needs.fetch("POST", POSTED_URL, 429, &[("retry-after", b"30")], b"");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let failure = h
+        .block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines))
+        .expect_err("no record was acknowledged");
+    assert!(
+        matches!(
+            failure,
+            PortError::Failed {
+                code: failed::F_UPSTREAM,
+                retry_after_s: Some(30),
+                backend_status: Some(429),
+                ..
+            }
+        ),
+        "expected upstream status 429 and a 30-second retry delay, got {failure:?}"
+    );
+    assert_eq!(h.seen().len(), 1, "delivery stops at the first record");
 }
 
 #[test]
@@ -178,15 +239,10 @@ fn resending_the_same_set_keeps_the_first_line_key() {
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"tok-123");
     let inspect = |request: FetchNeed<'_>| {
-        let mut keys = request.headers.filter_map(|record| {
-            let (name, value) = record.expect("a header record").pair().expect("a pair");
-            (name == "idempotency-key").then_some(value)
-        });
-        assert!(
-            keys.next() == Some(&b"b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"[..]),
-            "the first record uses its full delivery key on each attempt"
+        assert_idempotency_key(
+            request,
+            b"b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0",
         );
-        assert!(keys.next().is_none(), "one idempotency key per request");
     };
     // Cancel the first attempt before any record is acknowledged, then resend the same line set and id.
     let first = needs.park_fetch("POST", POSTED_URL, inspect);
@@ -196,4 +252,46 @@ fn resending_the_same_set_keeps_the_first_line_key() {
     let port = h.open_export("records", &operator()).expect("opens");
     h.cancel_at_fetch(&first, port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
     h.cancel_at_fetch(&retry, port.deliver(cx(), STREAM_LOGS, DELIVERY, 2, &lines));
+}
+
+#[test]
+fn the_suffix_after_a_partial_ack_uses_its_new_delivery_id() {
+    const SUFFIX_DELIVERY: u64 = 0x2a;
+    const SUFFIX: &[u8] = br#"{"n":2}"#;
+    let lines: [&[u8]; 2] = [br#"{"n":1}"#, SUFFIX];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    needs.fetch("POST", POSTED_URL, 429, &[], b"");
+    let suffix = needs.park_fetch("POST", POSTED_URL, |request| {
+        assert_eq!(request.body, SUFFIX);
+        let key = format!("{PREFIX}-000000000000002a-0");
+        assert_idempotency_key(request, key.as_bytes());
+    });
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    assert_acked(answer.expect("the completed prefix is acknowledged"), 1);
+
+    let suffix_cx = CallCx {
+        request_id: SUFFIX_DELIVERY,
+        ..cx()
+    };
+    h.cancel_at_fetch(
+        &suffix,
+        port.deliver(suffix_cx, STREAM_LOGS, SUFFIX_DELIVERY, 2, &lines[1..]),
+    );
+}
+
+fn assert_idempotency_key(request: FetchNeed<'_>, expected: &[u8]) {
+    let mut keys = request.headers.filter_map(|record| {
+        let (name, value) = record.expect("a header record").pair().expect("a pair");
+        (name == "idempotency-key").then_some(value)
+    });
+    assert!(
+        keys.next() == Some(expected),
+        "the record uses its full delivery key"
+    );
+    assert!(keys.next().is_none(), "one idempotency key per request");
 }
