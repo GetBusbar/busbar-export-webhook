@@ -118,7 +118,7 @@ pub struct Parsed {
     pub timeout_secs: Option<u64>,
     /// 1.x's `max_inflight_deliveries`, as written.
     pub max_inflight: Option<u64>,
-    /// The bag holds a 1.x marker: a limits key or the pair header. Only then is an unbuildable header dropped
+    /// The bag holds a 1.x marker: a limits key, a literal header value or the pair header. Only then is an unbuildable header dropped
     /// (as 1.5.5 left it out) instead of refused.
     pub older: bool,
 }
@@ -133,13 +133,22 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
         HeaderIn::Object(h) => h,
         HeaderIn::Pair(name, value) => Header { name, value },
     });
+    let literal = match header.as_ref().map(|h| &h.value) {
+        Some(Value::Secret(handle)) if !(1..=65_535).contains(&handle.n) => {
+            return Err(
+                "settings.auth_header.value must hold a secret handle between 1 and 65,535",
+            );
+        }
+        Some(Value::Literal(_)) => true,
+        _ => false,
+    };
     let limits = bag.max_inflight_deliveries.is_some() || bag.delivery_timeout_secs.is_some();
     Ok(Parsed {
         url: bag.url,
         header,
         timeout_secs: bag.delivery_timeout_secs,
         max_inflight: bag.max_inflight_deliveries,
-        older: limits || pair,
+        older: limits || pair || literal,
     })
 }
 
@@ -176,6 +185,9 @@ const FRAMING: [&str; 9] = [
 
 /// Why an auth header cannot be sent: its name is a framing or connection field.
 pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connection field the sink's own request states itself (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header";
+/// A configured header must not duplicate a field generated for the same request.
+const OWNED_NAME: &str = "settings.auth_header.name duplicates the webhook's Content-Type, Idempotency-Key or URL-derived Authorization header";
+
 /// Why an auth header cannot be sent: its name is not an RFC 9110 token, or its value holds a control byte other
 /// than tab.
 pub const NOT_HTTP: &str = "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header";
@@ -193,10 +205,16 @@ fn value_builds(value: &[u8]) -> bool {
 
 /// What is wrong with the header, `value` being the bytes when they are known (a literal, or a secret `open`
 /// fetched); a handle `check` cannot resolve is judged by its name alone.
-pub fn unbuildable(header: &Header, value: Option<&[u8]>) -> Option<&'static str> {
+pub fn unbuildable(header: &Header, value: Option<&[u8]>, has_basic: bool) -> Option<&'static str> {
     let name = header.name.as_bytes();
     if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
         return Some(FRAMING_NAME);
+    }
+    if header.name.eq_ignore_ascii_case("content-type")
+        || header.name.eq_ignore_ascii_case("idempotency-key")
+        || (has_basic && header.name.eq_ignore_ascii_case("authorization"))
+    {
+        return Some(OWNED_NAME);
     }
     if name.is_empty() || name.len() > usize::from(u16::MAX) || !name.iter().all(|b| token(*b)) {
         return Some(NOT_HTTP);

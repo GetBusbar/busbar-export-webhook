@@ -67,25 +67,28 @@ impl Open for Webhook {
             );
         }
         let mut header = parsed.header;
-        let mut dropped = false;
         if let Some(hd) = &header {
-            let value = match &hd.value {
-                Value::Secret(s) => Some(step::secret(SecretHandle(s.n)).await?),
-                Value::Literal(_) => None,
-            };
-            if let Some(why) = config::unbuildable(hd, value.as_deref()) {
+            let has_basic = target.basic.is_some();
+            let mut reason = config::unbuildable(hd, None, has_basic);
+            if reason.is_none() {
+                if let Value::Secret(s) = &hd.value {
+                    let value = step::secret(SecretHandle(s.n)).await?;
+                    reason = config::unbuildable(hd, Some(&value), has_basic);
+                }
+            }
+            if let Some(why) = reason {
                 if !parsed.older {
                     return Err(config_refused(why));
                 }
-                // 1.5.5 left such a header out and POSTed the line without it; the older bag keeps that.
+                // The legacy migration removes an unusable header and preserves delivery.
                 h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
                 header = None;
-                dropped = true;
             }
         }
         let lift = matches!(header.as_ref().map(|hd| &hd.value), Some(Value::Literal(_)));
         let settled = Settled {
-            config: (parsed.older || dropped || lift)
+            config: parsed
+                .older
                 .then(|| config::canonical(&parsed.url, header.as_ref())),
             limits,
             lift,
@@ -109,7 +112,7 @@ impl Open for Webhook {
         let unbuildable = parsed
             .header
             .as_ref()
-            .and_then(|hd| config::unbuildable(hd, None));
+            .and_then(|hd| config::unbuildable(hd, None, target.basic.is_some()));
         match unbuildable {
             Some(why) if !parsed.older => Err(config_refused(why)),
             _ => {

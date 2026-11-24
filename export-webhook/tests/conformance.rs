@@ -142,3 +142,17 @@ fn the_diagnostics_file_matches_the_binary() {
     busbar_plugin_test::errors::same_numbers(&live, busbar_export_webhook::ERRORS, &[])
         .expect("C-ERRORS");
 }
+
+#[test]
+fn a_legacy_literal_with_an_invalid_name_needs_no_other_old_settings() {
+    let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":"old"}}"#;
+    suites::migrate(
+        &PLUGIN,
+        bag,
+        FakeNeeds::new(),
+        MigrateExpect::Settled {
+            config: Some(br#"{"url":"https://hooks.example/"}"#),
+            core_cfg: &[],
+        },
+    );
+}
