@@ -47,6 +47,8 @@ fn masked(u: &url::Url) -> String {
     out
 }
 
+const BASIC_PREFIX: &[u8] = b"Basic ";
+
 /// The `authorization` value a userinfo becomes: `Basic ` and the padded standard base64 of `user:password`, each
 /// percent-decoded and kept only when UTF-8 (a username that is not leaves no field; a password that is not is
 /// left out). `None` when the URL carries no userinfo.
@@ -64,10 +66,14 @@ fn basic(u: &url::Url) -> Option<SecureVec> {
     pair.extend_from_slice(b":");
     append_decoded_utf8(&mut pair, password);
     let encoded_len = base64::encoded_len(pair.len(), true).expect("Basic length");
-    let mut value = SecureVec::zeroed(encoded_len.checked_add(6).expect("Basic length"));
-    value[..6].copy_from_slice(b"Basic ");
+    let mut value = SecureVec::zeroed(
+        encoded_len
+            .checked_add(BASIC_PREFIX.len())
+            .expect("Basic length"),
+    );
+    value[..BASIC_PREFIX.len()].copy_from_slice(BASIC_PREFIX);
     STANDARD
-        .encode_slice(&pair, &mut value[6..])
+        .encode_slice(&pair, &mut value[BASIC_PREFIX.len()..])
         .expect("exact Basic buffer");
     Some(value)
 }
