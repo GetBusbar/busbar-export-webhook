@@ -54,6 +54,21 @@ pub fn line_at(batch: &[u8], at: usize) -> Result<Option<(&[u8], usize)>, Fail> 
     }
 }
 
+/// Copy the next line into wiped storage for the pending FETCH. Reuse similarly sized buffers
+/// and release an outlier before waiting on a much smaller POST.
+pub fn copy_line(batch: &[u8], at: usize, body: &mut SecureVec) -> Result<Option<usize>, Fail> {
+    let Some((line, next)) = line_at(batch, at)? else {
+        return Ok(None);
+    };
+    debug_assert!(body.is_empty());
+    if line.len() > body.capacity() || line.len() < body.capacity() / 2 {
+        *body = SecureVec::from(line);
+    } else {
+        body.extend_from_slice(line);
+    }
+    Ok(Some(next))
+}
+
 /// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
 /// (export 4.0), is refused whole, before a line of it is POSTed.
 pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
@@ -74,17 +89,40 @@ pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
 /// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
 const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
 
-/// The `Idempotency-Key` of every line of delivery `delivery`, up to the line's index: `<prefix hex>-<delivery
-/// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` names the line across resends; the
-/// prefix scopes it to one deployment and one destination.
-pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
-    use std::fmt::Write as _;
-    let mut key = String::with_capacity(32 + 1 + 16 + 1 + 20);
-    for byte in prefix {
-        let _ = write!(key, "{byte:02x}");
+fn lower_hex(bytes: &[u8], out: &mut [u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for (&byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {
+        pair[0] = DIGITS[usize::from(byte >> 4)];
+        pair[1] = DIGITS[usize::from(byte & 0x0f)];
     }
-    let _ = write!(key, "-{delivery:016x}-");
-    key
+}
+
+pub fn hex_prefix(prefix: &[u8; 16]) -> [u8; 32] {
+    let mut hex = [0; 32];
+    lower_hex(prefix, &mut hex);
+    hex
+}
+
+/// 32 hex prefix digits, a dash, 16 hex delivery digits, a dash, and up to 10 decimal line digits.
+pub struct DeliveryKey([u8; 60]);
+
+impl DeliveryKey {
+    pub fn new(prefix: &[u8; 32], delivery: u64) -> Self {
+        let mut key = [0; 60];
+        key[..32].copy_from_slice(prefix);
+        key[32] = b'-';
+        lower_hex(&delivery.to_be_bytes(), &mut key[33..49]);
+        key[49] = b'-';
+        Self(key)
+    }
+
+    pub fn line(&mut self, index: u32) -> &[u8] {
+        let mut decimal = itoa::Buffer::new();
+        let digits = decimal.format(index).as_bytes();
+        let end = 50 + digits.len();
+        self.0[50..end].copy_from_slice(digits);
+        &self.0[..end]
+    }
 }
 
 /// The instance's key prefix: the first 16 bytes of `HMAC-SHA256(key = deployment id, data = KEY_DOMAIN 0x00
