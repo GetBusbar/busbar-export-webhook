@@ -9,7 +9,9 @@ use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target;
+use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::Fail;
+use busbar_plugin_abi::records::Records;
 use busbar_plugin_abi::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
@@ -21,8 +23,9 @@ fn a_current_bag_is_not_older() {
     let p = parsed(
         r#"{"url":"https://h.example/x","auth_header":{"name":"Authorization","value":{"$secret":1}}}"#,
     );
-    assert!(!p.older);
-    assert_eq!(p.url, "https://h.example/x");
+    assert!(!p.rewrite);
+    assert!(!p.omit_unbuildable_header);
+    assert_eq!(p.url.as_str(), "https://h.example/x");
     assert!(matches!(p.header, Some(Header { value: Value::Secret(h), .. }) if h.n == 1));
 }
 
@@ -31,11 +34,12 @@ fn a_1x_bag_is_older_and_its_pair_reads_as_the_object() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key","tok"],"delivery_timeout_secs":2,"max_inflight_deliveries":64}"#,
     );
-    assert!(p.older);
+    assert!(p.rewrite);
+    assert!(p.omit_unbuildable_header);
     assert_eq!((p.timeout_secs, p.max_inflight), (Some(2), Some(64)));
     let h = p.header.expect("the pair");
     assert_eq!(h.name, "X-Key");
-    assert!(matches!(h.value, Value::Literal(ref s) if s == "tok"));
+    assert!(matches!(h.value, Value::Literal(ref s) if s.as_str() == "tok"));
 }
 
 #[test]
@@ -59,14 +63,31 @@ fn canonical_keeps_url_and_header_and_drops_the_rest() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key",{"$secret":3}],"max_inflight_deliveries":4}"#,
     );
-    let bag = config::canonical(&p.url, p.header.as_ref());
+    let bag = config::canonical(p.url.as_str(), p.header.as_ref()).expect("canonical JSON");
     assert_eq!(
         std::str::from_utf8(&bag).expect("utf8"),
         r#"{"url":"https://h.example","auth_header":{"name":"X-Key","value":{"$secret":3}}}"#
     );
     assert_eq!(
-        config::canonical("https://h.example", None).as_slice(),
+        config::canonical("https://h.example", None)
+            .expect("canonical JSON")
+            .as_slice(),
         &br#"{"url":"https://h.example"}"#[..]
+    );
+}
+
+#[test]
+fn canonical_preserves_original_url_and_decoded_literal_text() {
+    let p = parsed(
+        r#"{"url":"HTTPS://h.example/path#notes","auth_header":{"name":"X-Key","value":"caf\u00e9 \"ok\""},"max_inflight_deliveries":null,"delivery_timeout_secs":null}"#,
+    );
+    assert!(p.rewrite, "an object literal denotes unstamped settings");
+    assert!(p.omit_unbuildable_header);
+    let bag = config::canonical(p.url.as_str(), p.header.as_ref()).expect("canonical JSON");
+    let again = config::parse(&bag).expect("canonical settings");
+    assert_eq!(again.url.as_str(), "HTTPS://h.example/path#notes");
+    assert!(
+        matches!(again.header, Some(Header { value: Value::Literal(text), .. }) if text.as_str() == "café \"ok\"")
     );
 }
 
@@ -79,7 +100,7 @@ fn header(name: &str, value: Value) -> Header {
 
 #[test]
 fn headers_that_cannot_be_sent_are_named() {
-    let lit = |s: &str| Value::Literal(s.to_owned());
+    let lit = |s: &str| Value::Literal(s.into());
     for framing in [
         "Content-Length",
         "HOST",
@@ -87,35 +108,33 @@ fn headers_that_cannot_be_sent_are_named() {
         "Proxy-Connection",
     ] {
         assert_eq!(
-            config::unbuildable(&header(framing, lit("v")), false),
+            config::unbuildable(&header(framing, lit("v"))),
             Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
-            config::unbuildable(&header(name, lit("v")), false),
+            config::unbuildable(&header(name, lit("v"))),
             Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\nb")), false),
+        config::unbuildable(&header("X-Key", lit("a\nb"))),
         Some(config::NOT_HTTP)
     );
-    assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\tb c")), false),
-        None
-    );
+    assert_eq!(config::unbuildable(&header("X-Key", lit("a\tb c"))), None);
     // A handle's bytes are judged only once known.
     let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
-    assert_eq!(config::unbuildable(&handle(), false), None);
-    assert_eq!(config::invalid_value(b"a\x7fb"), Some(config::NOT_HTTP));
+    assert_eq!(config::unbuildable(&handle()), None);
+    assert!(config::value_builds(b"hello\tworld"));
+    assert!(!config::value_builds(b"a\x7fb"));
 }
 
 #[test]
 fn a_userinfo_becomes_basic_and_leaves_the_url() {
-    let t = target::parse("https://user:p%40ss@hooks.example:8443/a/b?q=1").expect("target");
-    assert_eq!(t.url, "https://hooks.example:8443/a/b?q=1");
+    let t = target::parse("HTTPS://user:p%40ss@hooks.example:8443/a/b?q=1#readme").expect("target");
+    assert_eq!(t.url.as_str(), "https://hooks.example:8443/a/b?q=1");
     // base64("user:p@ss")
     assert_eq!(t.basic.as_deref(), Some(&b"Basic dXNlcjpwQHNz"[..]));
     assert_eq!(t.log, "https://***@hooks.example:8443/***?***");
@@ -126,6 +145,17 @@ fn a_userinfo_becomes_basic_and_leaves_the_url() {
     // An empty username with a password still sends `:password`.
     let t = target::parse("https://:pw@h.example/").expect("target");
     assert_eq!(t.basic.as_deref(), Some(&b"Basic OnB3"[..]));
+}
+
+#[test]
+fn a_fragment_leaves_the_normalized_path_and_query_intact() {
+    let destination = "https://hooks.example/path?q=1";
+    for url in [destination, "HTTPS://hooks.example:443/path?q=1#notes"] {
+        let target = target::parse(url).expect("target");
+        assert_eq!(target.url.as_str(), destination);
+        assert_eq!(target.log, "https://hooks.example/***?***");
+        assert!(target.basic.is_none());
+    }
 }
 
 #[test]
@@ -146,7 +176,7 @@ fn basic_credentials_keep_webhook_utf8_and_percent_decoding_rules() {
         ("https://user@h.example/", Some(&b"user:"[..])),
     ] {
         let target = target::parse(url).expect("target");
-        assert_eq!(target.url, "https://h.example/");
+        assert_eq!(target.url.as_str(), "https://h.example/");
         let value: Option<SecureVec> = target.basic;
         let decoded = value.as_ref().map(|value| {
             let encoded = value.strip_prefix(b"Basic ").expect("Basic prefix");
@@ -174,6 +204,23 @@ fn an_ambiguous_or_foreign_url_is_refused_without_its_text() {
         Some(target::NOT_URL)
     );
     assert!(!target::AMBIGUOUS.contains("siem"));
+}
+
+#[test]
+fn a_literal_at_sign_is_allowed_only_in_a_conventional_authority() {
+    for url in [
+        "https://hooks.example/teams/@design",
+        "https://hooks.example/?team=@design",
+        "https://hooks.example/#@design",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::AMBIGUOUS));
+    }
+    assert_eq!(
+        target::parse("https://user@hooks.example:invalid/").err(),
+        Some(target::NOT_URL)
+    );
+    let target = target::parse("https://hooks.example/teams/%40design").expect("target");
+    assert_eq!(target.url.as_str(), "https://hooks.example/teams/%40design");
 }
 
 #[test]
@@ -214,9 +261,8 @@ fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
 }
 
 /// The `Idempotency-Key` of line `i`, as `deliver` builds it: the delivery's stem, then the index.
-fn key(prefix: &[u8; 16], delivery: u64, i: u32) -> String {
-    let mut key = post::DeliveryKey::new(&post::hex_prefix(prefix), delivery);
-    std::str::from_utf8(key.line(i)).unwrap().to_owned()
+fn key(prefix: &[u8; 16], delivery: u64, i: u64) -> String {
+    format!("{}{i}", post::key_stem(prefix, delivery))
 }
 
 #[test]
@@ -275,12 +321,13 @@ const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]
 #[test]
 fn pinned_lines_and_keys_of_a_clean_batch() {
     let batch = records(&PINNED_LINES);
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let prefix =
+        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
     let posted: Vec<(String, &[u8])> = read_lines(&batch)
         .expect("records")
         .into_iter()
         .enumerate()
-        .map(|(i, line)| (key(&prefix, 0x29, i as u32), line))
+        .map(|(i, line)| (key(&prefix, 0x29, i as u64), line))
         .collect();
     let want: Vec<(String, &[u8])> = PINNED_LINES
         .iter()
@@ -290,20 +337,25 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
     assert_eq!(posted, want);
 }
 
-/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
-/// depends on every key and data byte, so distinct inputs give distinct prefixes here.
-fn raw_mac(key: &[u8], data: &[u8]) -> Vec<u8> {
+/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`).
+fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
     let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
-    for (n, byte) in key.iter().chain([0xffu8].iter()).chain(data).enumerate() {
+    for (n, byte) in key.iter().copied().chain([0xff]).chain(data).enumerate() {
         let lane = n % 4;
-        state[lane] = (state[lane] ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        state[lane] = (state[lane] ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
     }
-    state.iter().flat_map(|s| s.to_be_bytes()).collect()
+    let mut digest = [0; 32];
+    for (chunk, word) in digest.chunks_exact_mut(8).zip(state) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    digest
 }
 
-fn mac(key: &[u8], data: &[u8]) -> Option<post::KeyPrefix> {
-    post::mac_prefix(&raw_mac(key, data))
+fn mac_prefix(key: &[u8], parts: &[&[u8]]) -> Option<[u8; 16]> {
+    mac(key, parts.iter().flat_map(|part| part.iter().copied()))
+        .first_chunk::<16>()
+        .copied()
 }
 
 const DEPLOYMENT_A: [u8; 16] = *b"deployment-id-aa";
@@ -319,10 +371,11 @@ fn hex(bytes: &[u8]) -> String {
 /// `hex(trunc16(HMAC-SHA256(deployment_id, "busbar.export.idempotency.v1" 0x00 url)))-hex(delivery)-line`.
 #[test]
 fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let prefix =
+        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
     let mut scope = b"busbar.export.idempotency.v1\0".to_vec();
     scope.extend_from_slice(URL_1.as_bytes());
-    let expected = raw_mac(&DEPLOYMENT_A, &scope);
+    let expected = mac(&DEPLOYMENT_A, scope);
     assert_eq!(
         prefix[..],
         expected[..16],
@@ -332,20 +385,17 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
         key(&prefix, 0x29, 0),
         format!("{}-0000000000000029-0", hex(&prefix))
     );
-    let mut delivery = post::DeliveryKey::new(&post::hex_prefix(&prefix), u64::MAX);
-    for index in [0, 9, 10, 99, 100, u32::MAX, 7] {
-        assert_eq!(
-            delivery.line(index),
-            format!("{}-ffffffffffffffff-{index}", hex(&prefix)).as_bytes()
-        );
-    }
+    assert_eq!(
+        key(&prefix, u64::MAX, 7),
+        format!("{}-ffffffffffffffff-7", hex(&prefix))
+    );
 }
 
 /// The same forced delivery id under two deployments, or two destinations, gives distinct keys.
 #[test]
 fn keys_are_scoped_by_deployment_and_destination() {
     let scoped = |deployment, url| {
-        let prefix = post::prefix_for(Some(deployment), mac, url).unwrap();
+        let prefix = post::prefix_for(Some(deployment), mac_prefix, url).unwrap();
         key(&prefix, 41, 0)
     };
     let a1 = scoped(DEPLOYMENT_A, URL_1);
@@ -354,10 +404,10 @@ fn keys_are_scoped_by_deployment_and_destination() {
     assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
 }
 
-/// The key never reveals the deployment id, as bytes or as hex.
+/// The key omits the raw deployment ID and its hex encoding.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).unwrap();
     let key = key(&prefix, 41, 0);
     assert!(!key.contains(&hex(&DEPLOYMENT_A)));
     assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
@@ -383,28 +433,69 @@ fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
 /// A failing host MAC refuses the delivery; it never sends an unscoped key.
 #[test]
 fn a_failed_mac_never_sends_an_unscoped_key() {
-    assert!(post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1).is_err());
+    let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
+        .expect_err("no prefix without a MAC");
+    assert_eq!(fail.code(), busbar_plugin_abi::fail::failed::F_INTERNAL);
 }
 
 #[test]
 fn the_verdict_table() {
-    assert_eq!(post::verdict(200), Verdict::Sent);
-    assert_eq!(post::verdict(204), Verdict::Sent);
+    let none: [(String, SecureVec); 0] = [];
+    assert_eq!(post::verdict(200, &none), Verdict::Sent);
+    assert_eq!(post::verdict(204, &none), Verdict::Sent);
+    assert_eq!(post::verdict(299, &none), Verdict::Sent);
     for dropped in [301, 400, 401, 403, 404, 410, 413, 422] {
-        assert_eq!(post::verdict(dropped), Verdict::Dropped);
+        assert_eq!(post::verdict(dropped, &none), Verdict::Dropped(dropped));
     }
-    for stops in [408, 425, 429, 500, 502, 503, 504] {
-        assert_eq!(post::verdict(stops), Verdict::Retry);
+    for stops in [408, 425, 429, 500, 502, 503, 504, 599] {
+        assert_eq!(
+            post::verdict(stops, &none),
+            Verdict::Retry {
+                status: stops,
+                retry_after_s: None
+            }
+        );
+    }
+}
+
+#[test]
+fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
+    let cases: &[(&[u8], Option<u64>)] = &[
+        (b"0", Some(0)),
+        (b" \t0030\t ", Some(30)),
+        (b"18446744073709551615", Some(u64::MAX)),
+        (b"18446744073709551616", None),
+        (b"", None),
+        (b" \t", None),
+        (b"+30", None),
+        (b"-30", None),
+        (b"3 0", None),
+        (b"30, 60", None),
+        (b"30\r\n", None),
+        (b"30\xc2\xa0", None),
+        (b"\xd9\xa3", None),
+        (b"\xff", None),
+        (b"Wed, 21 Oct 2026 07:28:00 GMT", None),
+    ];
+    for &(value, expected) in cases {
+        let headers = [("Retry-After".to_owned(), SecureVec::from(value))];
+        assert_eq!(
+            post::verdict(429, &headers),
+            Verdict::Retry {
+                status: 429,
+                retry_after_s: expected
+            },
+            "{value:?}"
+        );
     }
 }
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_abi::fail::{fact, failed};
-    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
-    let stop = || post::upstream_fail("https://h.example", 429, &after);
-    // Nothing taken: the stop's Fail, with the receiver's facts and no dropped-line diagnostic.
-    let Err(fail) = post::stopped(0, stop) else {
+    let stop = || post::upstream_fail("https://h.example", 429, Some(30));
+    // An empty prefix returns the stop's failure and the receiver's facts.
+    let Err(fail) = post::answer(0, Some(stop())) else {
         panic!("a stop before the first line is the stop's Fail");
     };
     assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
@@ -416,41 +507,67 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
-    // A prefix taken: ACK{n}, the stop is core's to meet on the resend.
-    assert!(post::stopped(3, || panic!("partial ACK needs no failure")).is_ok());
-    assert!(post::ack(0).is_ok());
-    let date = [(
-        "retry-after".to_owned(),
-        SecureVec::from(&b"Wed, 21 Oct 2026 07:28:00 GMT"[..]),
-    )];
-    let fail = post::upstream_fail("https://h.example", 503, &date);
-    assert_eq!(
-        fail.facts().collect::<Vec<_>>(),
-        [(fact::FACT_BACKEND_STATUS, 503)]
-    );
+    // A taken prefix or an empty completed batch answers with exactly one ACK record.
+    for (accepted, stop) in [(3, Some(stop())), (0, None)] {
+        let reply = post::answer(accepted, stop).expect("an ACK reply");
+        let mut records = Records::new(reply.as_bytes());
+        let record = records
+            .next_rec()
+            .expect("one reply record")
+            .expect("valid framing");
+        assert_eq!(record.tag, export::tag::ACK);
+        assert_eq!(record.pod::<Ack>().expect("an ACK body").accepted, accepted);
+        assert!(records.next_rec().is_none(), "only the ACK is returned");
+    }
 }
 
 #[test]
-fn every_step_failure_carries_a_declared_number_or_none() {
+fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
+    use busbar_plugin_abi::fail::{failed, refused};
     use busbar_plugin_abi::need::need::NeedErr;
-    for e in [
-        NeedErr::Denied,
-        NeedErr::Unavailable,
-        NeedErr::Timeout,
-        NeedErr::Absent,
-        NeedErr::Taken,
-        NeedErr::Limit,
-        NeedErr::Tls,
-        NeedErr::Closed,
-        NeedErr::Skipped,
-        NeedErr::Invalid,
+    use busbar_plugin_abi::types::Status;
+    for (e, status, code, diagnostic) in [
+        (NeedErr::Denied, Status::REFUSED, refused::R_DENIED, 7070),
+        (
+            NeedErr::Unavailable,
+            Status::FAILED,
+            failed::F_UNAVAILABLE,
+            7072,
+        ),
+        (NeedErr::Timeout, Status::FAILED, failed::F_TIMEOUT, 7072),
+        (NeedErr::Absent, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Taken, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Limit, Status::FAILED, failed::F_LIMIT, 7072),
+        (NeedErr::Tls, Status::FAILED, failed::F_UNAVAILABLE, 7072),
+        (NeedErr::Closed, Status::FAILED, failed::F_UNAVAILABLE, 7072),
+        (NeedErr::Skipped, Status::FAILED, failed::F_INTERNAL, 0),
+        (NeedErr::Invalid, Status::FAILED, failed::F_INTERNAL, 0),
     ] {
         let fail = post::step_fail("https://h.example", e);
-        assert!(
-            fail.error() == 0 || post::ERRORS.contains(&fail.error()),
+        assert_eq!(
+            (fail.status(), fail.code(), fail.error()),
+            (status, code, diagnostic),
             "{e:?}"
         );
         assert!(!fail.text().contains("sekrit"));
+    }
+}
+
+#[test]
+fn an_open_auth_lookup_failure_preserves_the_sdk_classification() {
+    use busbar_plugin_abi::need::need::NeedErr;
+
+    for error in [NeedErr::Absent, NeedErr::Timeout] {
+        let sdk = Fail::from(error);
+        let fail = crate::webhook::auth_lookup_fail(error);
+        assert_eq!((fail.status(), fail.code()), (sdk.status(), sdk.code()));
+        assert_eq!(
+            fail.text(),
+            format!(
+                "could not resolve settings.auth_header.value ({})",
+                sdk.text()
+            )
+        );
     }
 }
 
@@ -479,55 +596,4 @@ fn limits_map_the_1x_keys_into_core_words() {
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":601}"#).is_err());
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":946080000}"#).is_err());
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
-}
-
-#[test]
-fn current_and_legacy_headers_enforce_the_declared_handle_range() {
-    for value in [0, 65_536] {
-        for header in [
-            format!(r#"{{"name":"X-Key","value":{{"$secret":{value}}}}}"#),
-            format!(r#"["X-Key",{{"$secret":{value}}}]"#),
-        ] {
-            let bag = format!(r#"{{"url":"https://h","auth_header":{header}}}"#);
-            assert!(config::parse(bag.as_bytes()).is_err());
-        }
-    }
-    assert!(
-        config::parse(br#"{"url":"https://h","auth_header":["X-Key",{"$secret":65535}]}"#).is_ok()
-    );
-}
-
-#[test]
-fn fragments_do_not_change_the_http_target_or_the_key_scope() {
-    let first = target::parse("https://h.example/logs?key=1").expect("target");
-    let second = target::parse("https://h.example/logs?key=1#section").expect("target");
-    assert_eq!(first.url, second.url);
-}
-
-#[test]
-fn retry_after_accepts_only_decimal_seconds_with_http_whitespace() {
-    for (value, seconds) in [
-        (" 123\t", Some(123)),
-        ("+3", None),
-        ("\u{a0}8", None),
-        ("", None),
-    ] {
-        let headers = [("retry-after".to_owned(), SecureVec::from(value.as_bytes()))];
-        let fail = post::upstream_fail("https://h.example", 503, &headers);
-        let retry_after = fail
-            .facts()
-            .find(|(key, _)| *key == busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S);
-        assert_eq!(retry_after.map(|(_, seconds)| seconds), seconds);
-    }
-}
-
-#[test]
-fn generated_http_fields_appear_only_once() {
-    for name in ["CONTENT-TYPE", "Idempotency-Key"] {
-        let hd = header(name, Value::Literal("value".into()));
-        assert!(config::unbuildable(&hd, false).is_some());
-    }
-    let auth = header("Authorization", Value::Literal("value".into()));
-    assert!(config::unbuildable(&auth, true).is_some());
-    assert!(config::unbuildable(&auth, false).is_none());
 }

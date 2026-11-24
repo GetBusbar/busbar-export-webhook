@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # RENDERED by `busbar-release plugin heal`, in part: only the block between the BEGIN and END RENDERED
-# markers in [patch.crates-io], and core's git URL. That block is core's root [patch.crates-io]
-# (GetBusbar/busbar Cargo.toml at the `.busbar-ref` revision), the rows this Cargo.lock reaches; core's
-# crates are named https://github.com/GetBusbar/busbar (CI fetches it from the forge). Heal rewrites both
-# on repin, so a hand edit is overwritten. Everything else in this file is this repository's own.
+# markers in [patch.crates-io], and core's git URL. That block contains the rows this Cargo.lock reaches
+# from core's root [patch.crates-io] at the commit named in the BEGIN marker. Core's crates are named
+# https://github.com/GetBusbar/busbar (CI fetches them from the forge). Heal overwrites hand edits to
+# generated content. Everything else in this file is this repository's own.
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: export` plugin
@@ -34,7 +34,7 @@ license = "Apache-2.0"
 publish = false
 repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
-# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a feature.
+# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a test-only feature.
 [workspace.metadata.busbar]
 test-only-features = []
 
@@ -182,7 +182,4 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
-# Canonical JSON: olpc-cjson 0.1.4 with serde_json optional and a sonic-rs Formatter, offered upstream
-# (awslabs/tough). busbar's workspace row turns its default (serde_json) off and takes the sonic-rs formatter.
-olpc-cjson = { git = "https://github.com/MattJackson/olpc-cjson", rev = "0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e" }
 # END RENDERED by `busbar-release plugin heal`

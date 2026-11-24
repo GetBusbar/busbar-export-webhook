@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `open`'s own conversion of an older bag (IF §47; called only from `open`, `check` and `settled`): 1.x's two
-//! limits keys leave the bag for core's `limits` as `CORE_CFG(LIMITS)`, the `[name, value]` header becomes the
-//! object, a 1.x literal header value is handed to core to lift into a secret file (`CORE_CFG(LIFT)`), a zero
-//! in-flight bound becomes the 1 it effectively was, and a header 1.5.5 left out is left out here. A current bag
-//! (`{url}` or `{url, auth_header}` with a handle) converts to nothing and writes nothing.
+//! Legacy settings conversion (IF §47). The plugin drops the two 1.x limits keys from the rewritten bag
+//! and reports numeric values via `CORE_CFG(LIMITS)`, using 1 for the historical effective value of zero.
+//! The pinned core accepts that record in `ConvertUnstamped` and refuses it in `Canonical` open. Core's
+//! canonical serving path uses its own default limits.
+//!
+//! A `[name, value]` header becomes an object. Core lifts a 1.x literal value into a secret file
+//! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
+//! with a handle) needs no rewrite.
 
 use busbar_plugin_abi::export::{self, CustodyRec, CUSTODY_ACCEPTED};
 use busbar_plugin_abi::records::{core_cfg, settled, Full, Out, Writer};
@@ -46,7 +49,7 @@ const LIFT_POINTER: &str = "\"/auth_header/value\"";
 pub struct Settled {
     /// The canonical bag, when the bag `open` was given was an older shape.
     pub config: Option<SecureVec>,
-    /// The `limits` object (JSON), when the older bag held a limits key.
+    /// The `limits` object (JSON), when the older bag held a numeric limit.
     pub limits: Option<String>,
     /// The CONFIG's header value is a 1.x literal: core lifts it.
     pub lift: bool,
