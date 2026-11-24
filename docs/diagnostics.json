@@ -16,8 +16,8 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-line-dropped",
     "title": "Webhook log line dropped after a permanent HTTP status",
-    "summary": "The webhook POST received a non-2xx status outside 408, 425, 429 and 5xx. The sink warns and consumes that record as a permanent drop.",
-    "action": "Check the receiver named in the line: its authentication, path and what it accepts. Each dropped line is its own warn line.",
+    "summary": "The webhook POST received a non-2xx status outside 408, 425, 429 and 5xx. That is a permanent refusal, never acceptance: the sink stops the batch at that line and never acknowledges it as delivered. When the line is the first record of the delivery, the sink warns with this diagnostic and answers REFUSED to core, which does not retry it, drops the remaining set and counts those lines in busbar_export_dropped_total with reason refused. After a positive prefix, the sink returns only the prefix count; core offers the rest under a fresh delivery ID, where the refused line is refused again (or, with the attempt budget spent, core drops it with reason attempts_exhausted).",
+    "action": "Check the receiver named in the line: its authentication, path and what it accepts. Watch busbar_export_dropped_total{reason=\"refused\"} for the lines lost to refusals; each refused delivery is one warn line.",
     "since": "1.6.0",
     "retired": false
   },
