@@ -5,7 +5,7 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-target-refused",
     "title": "Webhook log target refused by the host",
-    "summary": "The host refused the webhook exporter's target when a delivery tried to reach it (the destination is outside the egress policy, or the transport judgement refused it), so the request logs are NOT delivered. This is a configuration problem, not a transient delivery failure.",
+    "summary": "The host refused the webhook exporter's target due to egress or transport policy. The sink includes this diagnostic in its returned refusal when the delivery stops before consuming a record. After a positive prefix, the sink returns its count. Core offers the suffix under a fresh delivery ID if attempts remain and drops it if the attempt budget is exhausted.",
     "action": "Fix the named webhook exporter's `url` (a destination the host's egress and transport policy admit) and reload the configuration.",
     "since": "1.6.0",
     "retired": false
@@ -15,8 +15,8 @@
     "number": 7071,
     "plugin": "busbar-export-webhook",
     "slug": "webhook-line-dropped",
-    "title": "Webhook log line dropped (non-2xx that will not pass)",
-    "summary": "A request-log webhook POST got a status the sink will not resend for (a 4xx other than 408, 425 and 429, or a redirect), so that one log line was dropped. A 408, 425, 429 or 5xx stops the batch instead and core resends the rest with the same delivery id. It is warned on every dropped line: a receiver that refuses the lines is the operator's to fix.",
+    "title": "Webhook log line dropped after a permanent HTTP status",
+    "summary": "The webhook POST received a non-2xx status outside 408, 425, 429 and 5xx. The sink warns and consumes that record as a permanent drop.",
     "action": "Check the receiver named in the line: its authentication, path and what it accepts. Each dropped line is its own warn line.",
     "since": "1.6.0",
     "retired": false
@@ -27,8 +27,8 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-delivery-transport-error",
     "title": "Webhook log delivery transport error",
-    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size limit, so the batch stopped at that line. Core resends the rest on its retry schedule with the same delivery id and a higher attempt; the sink never retries itself.",
-    "action": "If logs are being lost, check the receiver's reachability. Core's retry and breaker settings govern how long it keeps trying.",
+    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size or quota limit. If the sink stops before consuming a record, it includes this diagnostic in the returned failure. Core keeps the delivery ID and increments the attempt for a transport retry. A returned limit failure drops the set. After a positive prefix, the sink returns only its count. Core offers the suffix with a fresh delivery ID and a higher attempt if attempts remain and drops it if the attempt budget is exhausted.",
+    "action": "Check the receiver's reachability and any applicable size or quota limits. Core applies its retry schedule and attempt limit.",
     "since": "1.6.0",
     "retired": false
   },

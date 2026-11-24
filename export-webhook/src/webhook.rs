@@ -4,15 +4,18 @@
 //! The instance: `open` (with its own conversion), `check`, `describe` and `deliver`.
 
 use busbar_plugin_abi::export::{self, Export};
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_abi::fail::{failed, refused, Fail};
 use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
-use busbar_plugin_abi::need::need::{self as step, Fetch};
+use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_abi::types::Status;
+use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 
-use crate::config::{self, Header, Parsed, Value};
+use crate::config::{self, Header, Parsed, SecretText, Value};
 use crate::migrate::{self, Settled};
 use crate::post::{self, Verdict};
 use crate::target::{self, Target};
@@ -25,7 +28,7 @@ enum Source {
     /// The operator's secret reference: fetched per delivery, never held.
     Handle(SecretHandle),
     /// A 1.x literal (an unstamped boot, until core lifts it).
-    Literal(SecureVec),
+    Literal(SecretText),
 }
 
 struct Auth {
@@ -38,9 +41,9 @@ struct Auth {
 pub struct Webhook {
     target: Target,
     auth: Option<Auth>,
-    settled: Settled,
+    settled: Mutex<Option<Settled>>,
     /// The `Idempotency-Key` prefix, once the deployment id is readable.
-    prefix: std::sync::OnceLock<post::HexPrefix>,
+    prefix: std::sync::OnceLock<[u8; 16]>,
 }
 
 /// A refusal of the settings: the field is named, the value never.
@@ -48,10 +51,31 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
+/// Add the field name to the SDK's classification of a failed OPEN secret lookup.
+pub(super) fn auth_lookup_fail(error: NeedErr) -> Fail {
+    let fail = Fail::from(error);
+    let text = format!(
+        "could not resolve settings.auth_header.value ({})",
+        fail.text()
+    );
+    if fail.status() == Status::REFUSED {
+        Fail::refused_because(fail.code(), text)
+    } else {
+        Fail::failed_because(fail.code(), text)
+    }
+}
+
 /// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
-    let target = target::parse(&parsed.url).map_err(config_refused)?;
+    let target = target::parse(parsed.url.as_str()).map_err(config_refused)?;
+    if let Some(why) = parsed
+        .header
+        .as_ref()
+        .and_then(|header| config::reserved_name(&header.name, target.basic.is_some()))
+    {
+        return Err(config_refused(why));
+    }
     let limits = migrate::limits(&parsed).map_err(config_refused)?;
     Ok((parsed, target, limits))
 }
@@ -59,63 +83,75 @@ fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
 impl Open for Webhook {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         let (parsed, target, limits) = config.with(read)?;
-        if parsed.max_inflight == Some(0) {
-            h.log(
-                level::INFO,
-                "changed settings.max_inflight_deliveries: 0 -> 1 (the historical effective per-instance limit)",
-            );
-        }
-        let mut header = parsed.header;
-        if let Some(hd) = &header {
-            let has_basic = target.basic.is_some();
-            let mut reason = config::unbuildable(hd, has_basic);
-            if reason.is_none() {
-                if let Value::Secret(s) = &hd.value {
-                    let value = step::secret(SecretHandle(s.n)).await?;
-                    reason = config::invalid_value(&value);
+        let header = if let Some(header) = parsed.header {
+            let unbuildable = match config::unbuildable(&header) {
+                Some(why) => Some(why),
+                None => match &header.value {
+                    Value::Secret(s) => {
+                        let value = step::secret(SecretHandle(s.n))
+                            .await
+                            .map_err(auth_lookup_fail)?;
+                        (!config::value_builds(&value)).then_some(config::NOT_HTTP)
+                    }
+                    Value::Literal(_) => None,
+                },
+            };
+            match unbuildable {
+                Some(why) if !parsed.omit_unbuildable_header => return Err(config_refused(why)),
+                Some(_) => {
+                    // 1.5.5 left such a header out and POSTed the line without it.
+                    h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
+                    None
                 }
+                None => Some(header),
             }
-            if let Some(why) = reason {
-                if !parsed.older {
-                    return Err(config_refused(why));
-                }
-                // The legacy migration removes an unusable header and preserves delivery.
-                h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
-                header = None;
-            }
-        }
+        } else {
+            None
+        };
         let lift = matches!(header.as_ref().map(|hd| &hd.value), Some(Value::Literal(_)));
         let settled = Settled {
             config: parsed
-                .older
-                .then(|| config::canonical(&parsed.url, header.as_ref())),
+                .rewrite
+                .then(|| config::canonical(parsed.url.as_str(), header.as_ref()))
+                .transpose()
+                .map_err(|_| {
+                    Fail::failed_because(failed::F_INTERNAL, "could not serialize webhook settings")
+                })?,
             limits,
             lift,
         };
+        if parsed.max_inflight == Some(0) {
+            h.log(
+                level::INFO,
+                "proposed limits.max_inflight of 1 for legacy settings.max_inflight_deliveries of 0",
+            );
+        }
         Ok(Webhook {
             target,
             auth: header.map(auth_of),
-            settled,
+            settled: Mutex::new(Some(settled)),
             prefix: std::sync::OnceLock::new(),
         })
     }
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        self.settled.write(w)
+        let settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        settled.map_or(Ok(()), |settled| settled.write(w))
     }
 
-    /// DRY_RUN: the shapes `open` accepts, judged without a Need (a secret's bytes are not read), and the one
-    /// endpoint every delivery will FETCH.
+    /// DRY_RUN: validate the plugin's settings shape without a Need and declare the endpoint that
+    /// delivery will FETCH. Core decides which migration records it accepts.
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (parsed, target, _) = read(config)?;
-        let unbuildable = parsed
-            .header
-            .as_ref()
-            .and_then(|hd| config::unbuildable(hd, target.basic.is_some()));
+        let unbuildable = parsed.header.as_ref().and_then(config::unbuildable);
         match unbuildable {
-            Some(why) if !parsed.older => Err(config_refused(why)),
+            Some(why) if !parsed.omit_unbuildable_header => Err(config_refused(why)),
             _ => {
-                ends.fetch(&target.url, egress::OPEN_WEB);
+                ends.fetch(target.url.as_str(), egress::OPEN_WEB);
                 Ok(())
             }
         }
@@ -135,20 +171,19 @@ impl Open for Webhook {
 impl Webhook {
     /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
     /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
-    fn prefix(&self, h: &'static Host) -> Result<&post::HexPrefix, Fail> {
+    fn prefix(&self, h: &'static Host) -> Result<[u8; 16], Fail> {
         if let Some(prefix) = self.prefix.get() {
-            return Ok(prefix);
+            return Ok(*prefix);
         }
         let prefix = post::prefix_for(
             h.deployment_id().map(|id| id.0),
-            |key, data| {
-                h.hmac(Hash::Sha256, key, data)
-                    .ok()
-                    .and_then(|mac| post::mac_prefix(mac.as_slice()))
+            |key, parts| {
+                let mac = h.hmac_parts(Hash::Sha256, key, parts).ok()?;
+                mac.as_slice().first_chunk::<16>().copied()
             },
-            &self.target.url,
+            self.target.url.as_str(),
         )?;
-        Ok(self.prefix.get_or_init(|| post::hex_prefix(&prefix)))
+        Ok(*self.prefix.get_or_init(|| prefix))
     }
 }
 
@@ -158,14 +193,14 @@ fn auth_of(mut h: Header) -> Auth {
         name: h.name,
         source: match h.value {
             Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
-            Value::Literal(l) => Source::Literal(SecureVec::from(l.into_bytes())),
+            Value::Literal(text) => Source::Literal(text),
         },
     }
 }
 
 impl Export for Webhook {
     /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <prefix>-<delivery>-<i>` on every
-    /// one; `ACK{accepted}` for the prefix the receiver took. No own retry, no CUSTODY (a 2xx is ACCEPTED).
+    /// one. `ACK{accepted}` counts the consumed prefix, including permanent drops and empty records.
     async fn deliver(
         &self,
         h: &'static Host,
@@ -181,7 +216,8 @@ impl Export for Webhook {
                 "this sink carries only the logs stream",
             ));
         }
-        let mut key = post::DeliveryKey::new(self.prefix(h)?, delivery);
+        let mut key = post::key_stem(&self.prefix(h)?, delivery);
+        let stem = key.len();
         let fetched;
         let auth = match &self.auth {
             Some(Auth { name, source }) => Some((
@@ -189,9 +225,12 @@ impl Export for Webhook {
                 match source {
                     Source::Handle(handle) => {
                         fetched = step::secret(*handle).await?;
+                        if !config::value_builds(&fetched) {
+                            return Err(config_refused(config::NOT_HTTP));
+                        }
                         fetched.as_slice()
                     }
-                    Source::Literal(text) => text.as_slice(),
+                    Source::Literal(text) => text.as_bytes(),
                 },
             )),
             None => None,
@@ -200,11 +239,8 @@ impl Export for Webhook {
         let mut fixed = [("", &b""[..]); 4];
         let mut stated = 0;
         for field in [
-            self.target
-                .basic
-                .as_deref()
-                .map(|v| (config::AUTHORIZATION, v)),
-            Some((config::CONTENT_TYPE, &b"application/json"[..])),
+            self.target.basic.as_deref().map(|v| ("authorization", v)),
+            Some(("content-type", &b"application/json"[..])),
             auth,
         ]
         .into_iter()
@@ -214,41 +250,62 @@ impl Export for Webhook {
             stated += 1;
         }
         batch.with(|bytes| post::check(bytes, lines))?;
-        let mut at = 0;
-        let mut line = SecureVec::new();
-        for i in 0..lines {
-            // A ChainBytes borrow ends with its closure. Hold just this POST's body across the await.
-            let Some(next) = batch.with(|bytes| post::copy_line(bytes, at, &mut line))? else {
-                return post::ack(i);
+        let url = self.target.url.as_str();
+        let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        let mut body = SecureVec::new();
+        for i in 0u64.. {
+            // A `ChainBytes` read ends with the closure. Keep the current line in custody across the POST,
+            // and reuse the wiped buffer for subsequent lines.
+            let next = batch.with(|bytes| {
+                let Some((line, next)) = post::line_at(bytes, at)? else {
+                    return Ok(None);
+                };
+                body.extend(line).map_err(|_| {
+                    Fail::failed_because(
+                        failed::F_INTERNAL,
+                        "the request-log webhook could not buffer the request body",
+                    )
+                })?;
+                Ok(Some(next))
+            });
+            at = match next {
+                Ok(Some(next)) => next,
+                Ok(None) => break,
+                Err(fail) => {
+                    stop = Some(fail);
+                    break;
+                }
             };
-            at = next;
-            if line.is_empty() {
+            if body.is_empty() {
                 // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
+                accepted += 1;
                 continue;
             }
+            key.truncate(stem);
+            let _ = write!(key, "{i}");
             let mut headers = fixed;
-            headers[stated] = (config::IDEMPOTENCY_KEY, key.line(i));
+            headers[stated] = ("idempotency-key", key.as_bytes());
             let request = Fetch {
                 method: "POST",
-                url: &self.target.url,
+                url,
                 headers: &headers[..=stated],
-                body: &line,
+                body: &body,
                 max_body: post::RESPONSE_CAP,
                 trust: TrustHandle::NONE,
                 cert: None,
                 egress: egress::OPEN_WEB,
             };
-            // Status only (core 3.0): the host discards the receiver's body, whatever its length.
+            // Status only (core 3.0): the host returns after the response head.
             let answer = step::fetch_status(&request).await;
-            line.clear();
+            body.clear();
             match answer {
                 Err(e) => {
-                    return post::stopped(i, || post::step_fail(&self.target.log, e));
+                    stop = Some(post::step_fail(&self.target.log, e));
+                    break;
                 }
-                Ok(answer) => match post::verdict(answer.status) {
-                    Verdict::Sent => (),
-                    Verdict::Dropped => {
-                        let status = answer.status;
+                Ok(answer) => match post::verdict(answer.status, &answer.headers) {
+                    Verdict::Sent => accepted += 1,
+                    Verdict::Dropped(status) => {
                         h.log_error(
                             level::WARN,
                             post::NON_2XX,
@@ -257,15 +314,18 @@ impl Export for Webhook {
                                 self.target.log
                             ),
                         );
+                        accepted += 1;
                     }
-                    Verdict::Retry => {
-                        return post::stopped(i, || {
-                            post::upstream_fail(&self.target.log, answer.status, &answer.headers)
-                        });
+                    Verdict::Retry {
+                        status,
+                        retry_after_s,
+                    } => {
+                        stop = Some(post::upstream_fail(&self.target.log, status, retry_after_s));
+                        break;
                     }
                 },
             }
         }
-        post::ack(lines)
+        post::answer(accepted, stop)
     }
 }

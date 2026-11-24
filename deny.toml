@@ -1,9 +1,9 @@
 # RENDERED by `busbar-release plugin heal`, in part: only the blocks between the BEGIN and END RENDERED
 # markers. [bans] deny: core's dynamic-library loader rows (LR-123). [sources] allow-git: core
 # (GetBusbar/busbar), its forge copy where Cargo.toml names it, and the fork of each
-# [patch.crates-io] row heal renders into Cargo.toml, as core's root deny.toml allows them at the
-# `.busbar-ref` revision. Heal rewrites them on repin, so a hand edit inside is overwritten. Everything
-# else in this file is this repository's own; CI runs `cargo deny check` on it.
+# [patch.crates-io] row heal renders into Cargo.toml. The BEGIN markers record the source revisions.
+# Heal overwrites hand edits inside the generated blocks. Everything else in this file is this
+# repository's own. CI runs `cargo deny check` on it.
 [graph]
 all-features = false
 
@@ -239,10 +239,8 @@ allow-git = [
     # the root/dist [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/serde-saphyr",
     "https://github.com/MattJackson/granit-parser",
-    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers, and the
-    # canonical-JSON formatter with serde_json optional; offered upstream. Exact revisions in the
+    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers; offered upstream. Exact revisions in the
     # root/dist [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/sonic-rs",
-    "https://github.com/MattJackson/olpc-cjson",
     # END RENDERED by `busbar-release plugin heal`
 ]

@@ -3,10 +3,10 @@
 
 //! What becomes of a batch: the lines, the verdict on each POST's answer, and the answer `deliver` gives core.
 //!
-//! The sink has no retry, no timer and no queue (IF §12.3): a line the receiver took is `accepted`; a line it
-//! refused for good is dropped with BUSBAR-7071 (and counts toward the prefix, as 1.5.5 dropped it); a failure
-//! that may pass (a transport error, 408, 425, 429, 5xx) stops the batch, and core decides whether to resend the
-//! rest under the same `delivery` with `attempt` + 1.
+//! The sink counts consumed records in the ACK prefix, including empty records and permanent drops (BUSBAR-7071).
+//! A transport error or an HTTP 408, 425, 429 or 5xx stops the batch. Core owns backoff and retry decisions
+//! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
+//! to the suffix after a positive partial ACK.
 
 use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
@@ -23,10 +23,9 @@ const TRANSPORT_ERROR: u16 = 7072;
 /// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 
-/// The sink reads none of a receiver's answer body: every POST is a status-only FETCH (`step::fetch_status`,
-/// core 3.0), so the host discards the body as it arrives and a receiver that answers at any length is judged
-/// by its status alone. A status-only FETCH states no body cap, so this is 0. (The 4 KiB cap it replaces made
-/// a receiver answering more than that a transport failure, resent for ever.)
+/// Every POST is a status-only FETCH (`step::fetch_status`, core 3.0): the host returns the status and
+/// headers and closes the connection without reading the response body. The status-only request
+/// sets `max_body` to 0.
 pub const RESPONSE_CAP: u64 = 0;
 
 /// The record at byte `at` of a delivered batch, in place: its body, which is exactly one line (a newline byte in
@@ -54,21 +53,6 @@ pub fn line_at(batch: &[u8], at: usize) -> Result<Option<(&[u8], usize)>, Fail> 
     }
 }
 
-/// Copy the next line into wiped storage for the pending FETCH. Reuse similarly sized buffers
-/// and release an outlier before waiting on a much smaller POST.
-pub fn copy_line(batch: &[u8], at: usize, body: &mut SecureVec) -> Result<Option<usize>, Fail> {
-    let Some((line, next)) = line_at(batch, at)? else {
-        return Ok(None);
-    };
-    debug_assert!(body.is_empty());
-    if line.len() > body.capacity() || line.len() < body.capacity() / 2 {
-        *body = SecureVec::from(line);
-    } else {
-        body.extend_from_slice(line);
-    }
-    Ok(Some(next))
-}
-
 /// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
 /// (export 4.0), is refused whole, before a line of it is POSTed.
 pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
@@ -86,71 +70,32 @@ pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
-const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+/// The HMAC domain and its zero-byte separator (DES-347 r3 §2).
+const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
 
-const PREFIX_BYTES: usize = 16;
-pub type KeyPrefix = [u8; PREFIX_BYTES];
-pub type HexPrefix = [u8; PREFIX_BYTES * 2];
-const DELIVERY_START: usize = size_of::<HexPrefix>() + 1;
-const LINE_START: usize = DELIVERY_START + size_of::<u64>() * 2 + 1;
-const MAX_KEY_LEN: usize = LINE_START + u32::MAX.ilog10() as usize + 1;
-
-fn lower_hex(bytes: &[u8], out: &mut [u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for (&byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {
-        pair[0] = DIGITS[usize::from(byte >> 4)];
-        pair[1] = DIGITS[usize::from(byte & 0x0f)];
+/// The `Idempotency-Key` of every line of delivery `delivery`, up to the line's index: `<prefix hex>-<delivery
+/// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` stays stable on a whole-set
+/// resend. The prefix scopes it to one deployment and one destination.
+pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
+    use std::fmt::Write as _;
+    let mut key = String::with_capacity(32 + 1 + 16 + 1 + 20);
+    for byte in prefix {
+        let _ = write!(key, "{byte:02x}");
     }
+    let _ = write!(key, "-{delivery:016x}-");
+    key
 }
 
-pub fn hex_prefix(prefix: &KeyPrefix) -> HexPrefix {
-    let mut hex = HexPrefix::default();
-    lower_hex(prefix, &mut hex);
-    hex
-}
-
-/// 32 hex prefix digits, a dash, 16 hex delivery digits, a dash, and up to 10 decimal line digits.
-pub struct DeliveryKey([u8; MAX_KEY_LEN]);
-
-impl DeliveryKey {
-    pub fn new(prefix: &HexPrefix, delivery: u64) -> Self {
-        let mut key = [0; MAX_KEY_LEN];
-        key[..prefix.len()].copy_from_slice(prefix);
-        key[prefix.len()] = b'-';
-        lower_hex(
-            &delivery.to_be_bytes(),
-            &mut key[DELIVERY_START..LINE_START - 1],
-        );
-        key[LINE_START - 1] = b'-';
-        Self(key)
-    }
-
-    pub fn line(&mut self, index: u32) -> &[u8] {
-        let mut decimal = itoa::Buffer::new();
-        let digits = decimal.format(index).as_bytes();
-        let end = LINE_START + digits.len();
-        self.0[LINE_START..end].copy_from_slice(digits);
-        &self.0[..end]
-    }
-}
-
-pub fn mac_prefix(digest: &[u8]) -> Option<KeyPrefix> {
-    digest.first_chunk().copied()
-}
-
-/// The instance's key prefix: the first 16 bytes of `HMAC-SHA256(key = deployment id, data = KEY_DOMAIN 0x00
-/// url)`, `url` being the canonical target (DES-347 r3 §2, PM amendment B: scoped per destination, no ABI
-/// change). The deployment id is the HMAC key, so the header never reveals it and no receiver can join it with
-/// an opted-in `deployment_id` field. `mac` returns the prefix of the host's HMAC-SHA256.
+/// Derive the instance's key prefix over the domain, zero byte and canonical FETCH destination (DES-347 r3 §2,
+/// PM amendment B). `mac_prefix` returns the first 16 bytes of the host's HMAC-SHA256 over those borrowed parts.
 ///
 /// While the deployment id is unreadable (boot steps 2a/2b, `--check-config`), the answer is F_BUSY with
-/// Retry-After 1 s, which charges no attempt; the sink never falls back to the bare `delivery` (§2.1).
+/// Retry-After 1 s (§2.1).
 pub fn prefix_for(
     deployment: Option<[u8; 16]>,
-    mac: impl FnOnce(&[u8], &[u8]) -> Option<KeyPrefix>,
+    mac_prefix: impl FnOnce(&[u8], &[&[u8]]) -> Option<[u8; 16]>,
     url: &str,
-) -> Result<KeyPrefix, Fail> {
+) -> Result<[u8; 16], Fail> {
     let Some(deployment) = deployment else {
         return Err(Fail::failed_because(
             failed::F_BUSY,
@@ -158,11 +103,7 @@ pub fn prefix_for(
         )
         .with_fact(fact::FACT_RETRY_AFTER_S, 1));
     };
-    let mut scope = Vec::with_capacity(KEY_DOMAIN.len() + 1 + url.len());
-    scope.extend_from_slice(KEY_DOMAIN);
-    scope.push(0);
-    scope.extend_from_slice(url.as_bytes());
-    mac(&deployment, &scope).ok_or_else(|| {
+    mac_prefix(&deployment, &[KEY_DOMAIN, url.as_bytes()]).ok_or_else(|| {
         Fail::failed_because(
             failed::F_INTERNAL,
             "the request-log webhook could not derive its delivery key",
@@ -176,38 +117,45 @@ pub enum Verdict {
     /// 2xx: the receiver took it.
     Sent,
     /// A status that will not pass on a resend: the line is dropped and warned (BUSBAR-7071).
-    Dropped,
-    /// A status that may pass (408, 425, 429, 5xx): the batch stops here.
-    Retry,
+    Dropped(u16),
+    /// A retryable status (408, 425, 429, 5xx) stops the batch. `retry_after_s` is the parsed delta-seconds.
+    Retry {
+        status: u16,
+        retry_after_s: Option<u64>,
+    },
 }
 
-/// The `Retry-After` header as delta-seconds (an HTTP-date is not read).
+/// The `Retry-After` header as delta-seconds: ASCII digits with optional surrounding HTTP whitespace.
 fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
-    headers
+    let (_, value) = headers
         .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| std::str::from_utf8(v).ok())
-        .map(|v| v.trim_matches([' ', '\t']))
-        .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|v| v.parse().ok())
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+    let value = std::str::from_utf8(value).ok()?.trim_matches([' ', '\t']);
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
-pub fn verdict(status: u16) -> Verdict {
+pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
     match status {
         200..=299 => Verdict::Sent,
-        408 | 425 | 429 | 500..=599 => Verdict::Retry,
-        _ => Verdict::Dropped,
+        408 | 425 | 429 | 500..=599 => Verdict::Retry {
+            status,
+            retry_after_s: retry_after(headers),
+        },
+        other => Verdict::Dropped(other),
     }
 }
 
-/// The Fail a stopped batch carries: the receiver's status and `Retry-After` as facts, never a decision.
-pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)]) -> Fail {
+/// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy.
+pub fn upstream_fail(target: &str, status: u16, retry_after_s: Option<u64>) -> Fail {
     let fail = Fail::failed_because(
         failed::F_UPSTREAM,
         format!("request-log webhook {target} answered status {status}"),
     )
     .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
-    match retry_after(headers) {
+    match retry_after_s {
         Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
         None => fail,
     }
@@ -245,24 +193,15 @@ pub fn step_fail(target: &str, e: NeedErr) -> Fail {
     }
 }
 
-/// Before the first accepted record, return the failure and its facts. After a partial delivery
-/// the host consumes only the acknowledged count, so skip constructing the failure.
-pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<Reply, Fail> {
+/// `ACK{accepted}` carries the count of consumed records. A stop's failure and any facts go to core only
+/// when the batch stops before consuming a record.
+pub fn answer(accepted: u64, stop: Option<Fail>) -> Result<Reply, Fail> {
     if accepted == 0 {
-        Err(fail())
-    } else {
-        ack(accepted)
+        if let Some(fail) = stop {
+            return Err(fail);
+        }
     }
-}
-
-/// The accepted prefix (ACCEPTED custody, including permanent drops and empty lines).
-pub fn ack(accepted: u32) -> Result<Reply, Fail> {
     let mut reply = Reply::with_capacity(16);
-    reply.put_pod(
-        export::tag::ACK,
-        &Ack {
-            accepted: u64::from(accepted),
-        },
-    )?;
+    reply.put_pod(export::tag::ACK, &Ack { accepted })?;
     Ok(reply)
 }

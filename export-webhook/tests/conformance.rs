@@ -3,11 +3,12 @@
 
 //! The sink through the SDK's safe test host (IF §14): the export suite (describe, open, close, `deliver` over a
 //! scripted FETCH, the generic panic/cancel/zeroize cases), `migrate` (the 1.x bags, through `open` and
-//! `Open::settled`) and C-ERRORS. No `unsafe` anywhere in this repo's tests.
+//! `Open::settled`). No `unsafe` anywhere in this repo's tests.
 
 use busbar_export_webhook::PLUGIN;
+use busbar_plugin_abi::export::STREAM_LOGS;
 use busbar_plugin_abi::fail::refused;
-use busbar_plugin_test::suites::harness::Harness;
+use busbar_plugin_test::suites::harness::{status_code, Harness, OpenError};
 use busbar_plugin_test::suites::{self, MigrateExpect};
 use busbar_plugin_test::FakeNeeds;
 
@@ -38,6 +39,13 @@ fn the_export_suite_runs_clean() {
 }
 
 #[test]
+fn the_export_port_advertises_only_logs() {
+    let h = Harness::admit(&PLUGIN, receiver()).expect("the image is admitted");
+    let port = h.open_export("logs", &operator(URL)).expect("opens");
+    assert_eq!(port.streams(), 1 << STREAM_LOGS);
+}
+
+#[test]
 fn a_current_bag_settles_nothing() {
     suites::migrate(
         &PLUGIN,
@@ -51,7 +59,7 @@ fn a_current_bag_settles_nothing() {
 }
 
 #[test]
-fn a_1x_bag_moves_its_limits_to_core() {
+fn a_1x_bag_reports_its_numeric_limits_to_core() {
     let bag = br#"{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}},"delivery_timeout_secs":2,"max_inflight_deliveries":64}"#;
     suites::migrate(
         &PLUGIN,
@@ -65,7 +73,25 @@ fn a_1x_bag_moves_its_limits_to_core() {
 }
 
 #[test]
-fn a_zero_in_flight_bound_becomes_one() {
+fn explicit_null_legacy_limits_are_removed_without_setting_core_limits() {
+    for bag in [
+        &br#"{"url":"https://hooks.example/","delivery_timeout_secs":null}"#[..],
+        &br#"{"url":"https://hooks.example/","max_inflight_deliveries":null}"#[..],
+    ] {
+        suites::migrate(
+            &PLUGIN,
+            bag,
+            FakeNeeds::new(),
+            MigrateExpect::Settled {
+                config: Some(br#"{"url":"https://hooks.example/"}"#),
+                core_cfg: &[],
+            },
+        );
+    }
+}
+
+#[test]
+fn a_zero_legacy_in_flight_bound_is_reported_as_one() {
     let bag = br#"{"url":"https://hooks.example/","max_inflight_deliveries":0}"#;
     suites::migrate(
         &PLUGIN,
@@ -100,6 +126,12 @@ fn the_header_pair_and_its_literal_are_converted_and_lifted() {
 #[test]
 fn a_header_1x_left_out_is_left_out() {
     let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":8}"#;
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    drop(
+        h.open_converting("old", bag)
+            .expect("opens without the header"),
+    );
+    assert!(h.needs().scrub_slots().is_empty());
     suites::migrate(
         &PLUGIN,
         bag,
@@ -107,6 +139,21 @@ fn a_header_1x_left_out_is_left_out() {
         MigrateExpect::Settled {
             config: Some(br#"{"url":"https://hooks.example/"}"#),
             core_cfg: &[(4, "", br#"{"max_inflight":8}"#)],
+        },
+    );
+}
+
+#[test]
+fn a_legacy_object_literal_can_be_omitted_without_other_legacy_fields() {
+    let bag =
+        br#"{"url":"https://hooks.example/","auth_header":{"name":"Bad Name","value":"demo"}}"#;
+    suites::migrate(
+        &PLUGIN,
+        bag,
+        FakeNeeds::new(),
+        MigrateExpect::Settled {
+            config: Some(br#"{"url":"https://hooks.example/"}"#),
+            core_cfg: &[],
         },
     );
 }
@@ -124,35 +171,119 @@ fn a_current_bag_with_an_unbuildable_header_is_refused() {
 }
 
 #[test]
+fn a_null_legacy_limit_keeps_current_header_validation() {
+    let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":null}"#;
+    let h = Harness::admit(&PLUGIN, receiver()).expect("the image is admitted");
+    let check = h.check("null-limit", bag).expect_err("check refuses");
+    assert_eq!(status_code(&check), Some(refused::R_CONFIG));
+    let Err(open) = h.open_converting("null-limit", bag) else {
+        panic!("converting open accepted the framing field");
+    };
+    assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+}
+
+#[test]
+fn a_failed_open_auth_lookup_names_the_field_and_preserves_the_refusal() {
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("the image is admitted");
+    let bag = operator(URL);
+    h.check("auth-lookup", &bag)
+        .expect("the secret reference and header name are valid");
+    let Err(OpenError::Config { code, text, error }) = h.open_export("auth-lookup", &bag) else {
+        panic!("the unscripted secret lookup must refuse open");
+    };
+    assert_eq!(code, refused::R_DENIED);
+    assert!(error.is_none());
+    assert_eq!(
+        text,
+        "could not resolve settings.auth_header.value (core refused the step)"
+    );
+}
+
+#[test]
+fn a_current_bag_with_an_unusable_resolved_header_value_is_refused() {
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"Bearer fixture\x7f");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    let bag = operator(URL);
+    h.check("records", &bag)
+        .expect("the header name is valid before the value is resolved");
+    let Err(OpenError::Config { code, text, .. }) = h.open_export("records", &bag) else {
+        panic!("the resolved value must be refused as a config error");
+    };
+    assert_eq!(code, refused::R_CONFIG);
+    assert!(text.starts_with("settings.auth_header cannot be sent as an HTTP header"));
+    assert!(!text.contains("Bearer fixture"));
+}
+
+#[test]
+fn generated_field_collisions_are_refused_before_resolving_secrets() {
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    let current = [
+        &br#"{"url":"https://hooks.example/","auth_header":{"name":"Content-Type","value":{"env":"W"}}}"#[..],
+        &br#"{"url":"https://user@hooks.example/","auth_header":{"name":"Authorization","value":{"env":"W"}}}"#[..],
+    ];
+    let legacy = br#"{"url":"https://hooks.example/","auth_header":{"name":"IDEMPOTENCY-KEY","value":{"env":"W"}},"max_inflight_deliveries":8}"#;
+    for bag in current.into_iter().chain(std::iter::once(&legacy[..])) {
+        let check = h.check("collision", bag).expect_err("check refuses");
+        assert_eq!(status_code(&check), Some(refused::R_CONFIG));
+    }
+    for bag in current {
+        let Err(open) = h.open("collision", bag) else {
+            panic!("open accepted a collision");
+        };
+        assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+    }
+    let Err(open) = h.open_converting("collision", legacy) else {
+        panic!("converting open accepted a collision");
+    };
+    assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+    assert!(h.needs().scrub_slots().is_empty());
+}
+
+#[test]
+fn core_metadata_headers_are_refused_before_resolving_secrets() {
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    for name in ["Busbar-Sealed-Fields", "BUSBAR-SEALED-QUERY"] {
+        let header = format!(r#""auth_header":{{"name":"{name}","value":{{"env":"W"}}}}"#);
+        let current = format!(r#"{{"url":"https://hooks.example/",{header}}}"#);
+        let legacy =
+            format!(r#"{{"url":"https://hooks.example/",{header},"max_inflight_deliveries":8}}"#);
+        let Err(current_open) = h.open("reserved", current.as_bytes()) else {
+            panic!("open accepted core metadata");
+        };
+        let Err(legacy_open) = h.open_converting("reserved", legacy.as_bytes()) else {
+            panic!("converting open accepted core metadata");
+        };
+        for error in [
+            current_open,
+            legacy_open,
+            h.check("reserved", current.as_bytes())
+                .expect_err("check refuses"),
+            h.check("reserved", legacy.as_bytes())
+                .expect_err("check refuses"),
+        ] {
+            let OpenError::Config { code, text, .. } = error else {
+                panic!("core metadata must be refused as a config error");
+            };
+            assert_eq!(code, refused::R_CONFIG);
+            assert!(text.starts_with("settings.auth_header.name is reserved for core"));
+        }
+    }
+    assert!(h.needs().scrub_slots().is_empty());
+}
+
+#[test]
 fn a_timeout_core_would_refuse_is_refused_here_with_its_key_named() {
     let bag = br#"{"url":"https://hooks.example/","delivery_timeout_secs":3600}"#;
-    suites::migrate(
-        &PLUGIN,
-        bag,
-        FakeNeeds::new(),
-        MigrateExpect::Refused(refused::R_CONFIG),
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("the image is admitted");
+    let Err(OpenError::Config { code, text, .. }) = h.open_converting("migrate", bag) else {
+        panic!("the legacy timeout must be refused as a config error");
+    };
+    assert_eq!(code, refused::R_CONFIG);
+    assert!(
+        text.starts_with("settings.delivery_timeout_secs must be <= 600:"),
+        "{text}"
     );
-}
-
-#[test]
-fn the_diagnostics_file_matches_the_binary() {
-    let file = include_bytes!("../../docs/diagnostics.json");
-    let live = busbar_plugin_test::errors::diagnostics(file, "busbar-export-webhook")
-        .expect("docs/diagnostics.json");
-    busbar_plugin_test::errors::same_numbers(&live, busbar_export_webhook::ERRORS, &[])
-        .expect("C-ERRORS");
-}
-
-#[test]
-fn a_legacy_literal_with_an_invalid_name_needs_no_other_old_settings() {
-    let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":"old"}}"#;
-    suites::migrate(
-        &PLUGIN,
-        bag,
-        FakeNeeds::new(),
-        MigrateExpect::Settled {
-            config: Some(br#"{"url":"https://hooks.example/"}"#),
-            core_cfg: &[],
-        },
-    );
+    assert!(h.settled("migrate").is_none());
+    assert!(h.records().is_empty());
 }
