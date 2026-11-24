@@ -125,6 +125,9 @@ fn ambiguous_as_written(text: &str) -> bool {
 }
 
 pub fn parse(text: &str) -> Result<Target, &'static str> {
+    // The WHATWG parser strips leading and trailing C0 controls and spaces first. Do the same before the
+    // as-written checks, so that such a byte is not read as part of the scheme or the userinfo.
+    let text = text.trim_matches(|c: char| c <= ' ');
     if ambiguous_as_written(text) {
         return Err(AMBIGUOUS);
     }

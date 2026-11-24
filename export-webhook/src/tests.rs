@@ -174,6 +174,21 @@ fn basic_credentials_are_sent_as_decoded_or_refused() {
         assert_eq!(target::parse(url).err(), Some(target::CREDENTIAL), "{url}");
     }
     assert!(!target::CREDENTIAL.contains("h.example"));
+    // Leading or trailing C0 controls and spaces are trimmed as the URL parser trims them: they are not part
+    // of the scheme or the userinfo.
+    for url in [
+        " https://user:pw@h.example",
+        "https://user:pw@h.example\n",
+        "\t https://user:pw@h.example/\r\n",
+    ] {
+        let target = target::parse(url).expect("target");
+        assert_eq!(target.url.as_str(), "https://h.example/", "{url:?}");
+        assert_eq!(
+            target.basic.as_deref(),
+            Some(&b"Basic dXNlcjpwdw=="[..]),
+            "{url:?}"
+        );
+    }
     for (url, expected) in [
         ("https://u+ser:p%25ss@h.example/", &b"u+ser:p%ss"[..]),
         ("https://%C3%A9:%E2%82%AC@h.example/", "é:€".as_bytes()),
@@ -599,5 +614,9 @@ fn limits_map_the_1x_keys_into_core_words() {
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":0}"#).is_err());
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":601}"#).is_err());
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":946080000}"#).is_err());
+    assert_eq!(
+        l(r#"{"url":"https://h","max_inflight_deliveries":65535}"#),
+        Ok(Some(r#"{"max_inflight":65535}"#.to_owned()))
+    );
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
 }

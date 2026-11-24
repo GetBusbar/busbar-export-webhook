@@ -15,7 +15,7 @@ use busbar_plugin_abi::export::CUSTODY_ACCEPTED;
 use busbar_plugin_abi::fail::failed;
 use busbar_plugin_abi::need::{egress, need_flag, op};
 use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
-use busbar_plugin_test::suites::harness::Harness;
+use busbar_plugin_test::suites::harness::{Harness, OpenedPort};
 use busbar_plugin_test::{CallCx, PortError};
 
 /// The operator's URL, including userinfo for Basic authentication and a receiver-side fragment.
@@ -336,6 +336,31 @@ fn the_suffix_after_a_partial_ack_uses_its_new_delivery_id() {
         &suffix,
         port.deliver(suffix_cx, STREAM_LOGS, SUFFIX_DELIVERY, 2, &lines[1..]),
     );
+}
+
+/// An unstamped 1.x bag whose header is a `[name, literal]` pair delivers with that literal until core lifts it:
+/// the request is the one the secret-handle bag makes.
+#[test]
+fn a_1x_literal_header_is_sent_as_written() {
+    let line: &[u8] = br#"{"n":1}"#;
+    let bag = format!(r#"{{"url":"{OPERATOR_URL}","auth_header":["X-Api-Key","tok-123"]}}"#);
+    let mut needs = FakeNeeds::new();
+    let seen = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&seen);
+    let parked = needs.park_fetch("POST", POSTED_URL, move |request| {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(read(request));
+    });
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let Ok(OpenedPort::Export(port)) = h.open_converting("records", bag.as_bytes()) else {
+        panic!("the 1.x bag opens as an export");
+    };
+    h.cancel_at_fetch(
+        &parked,
+        port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &[line]),
+    );
+    let got = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+    assert_eq!(got.expect("the FETCH was reached"), expected(0, line));
 }
 
 fn assert_idempotency_key(request: FetchNeed<'_>, expected: &[u8]) {

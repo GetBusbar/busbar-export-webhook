@@ -62,7 +62,9 @@ instance has a bounded queue of waiting lines and processes one delivery call at
 Security notes:
 
 - The sink removes URL userinfo from the destination. It percent-decodes the username and password for Basic
-  authorization. A username outside UTF-8 omits the Basic header. A password outside UTF-8 becomes empty.
+  authorization. A userinfo that cannot be sent as written is refused: a username or password that does not
+  decode to UTF-8, a `:` in the decoded username, or an ASCII control character in either. The refusal names
+  `settings.url` and omits the credential.
 - A URL with credentials must use the conventional `https://` or `http://` authority spelling. An `@` after
   the authority is refused. Percent-encode reserved delimiters in credentials.
 - URL fragments are removed from the destination used for FETCH and the idempotency key. Existing settings
