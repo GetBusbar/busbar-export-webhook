@@ -12,7 +12,6 @@ use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::types::Status;
-use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
 
 use crate::config::{self, Header, Parsed, SecretText, Value};
@@ -43,7 +42,7 @@ pub struct Webhook {
     auth: Option<Auth>,
     settled: Mutex<Option<Settled>>,
     /// The `Idempotency-Key` prefix, once the deployment id is readable.
-    prefix: std::sync::OnceLock<[u8; 16]>,
+    prefix: std::sync::OnceLock<[u8; 32]>,
 }
 
 /// A refusal of the settings: the field is named, the value never.
@@ -171,9 +170,9 @@ impl Open for Webhook {
 impl Webhook {
     /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
     /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
-    fn prefix(&self, h: &'static Host) -> Result<[u8; 16], Fail> {
+    fn prefix(&self, h: &'static Host) -> Result<&[u8; 32], Fail> {
         if let Some(prefix) = self.prefix.get() {
-            return Ok(*prefix);
+            return Ok(prefix);
         }
         let prefix = post::prefix_for(
             h.deployment_id().map(|id| id.0),
@@ -183,7 +182,7 @@ impl Webhook {
             },
             self.target.url.as_str(),
         )?;
-        Ok(*self.prefix.get_or_init(|| prefix))
+        Ok(self.prefix.get_or_init(|| post::hex_prefix(&prefix)))
     }
 }
 
@@ -216,8 +215,7 @@ impl Export for Webhook {
                 "this sink carries only the logs stream",
             ));
         }
-        let mut key = post::key_stem(&self.prefix(h)?, delivery);
-        let stem = key.len();
+        let mut key = post::DeliveryKey::new(self.prefix(h)?, delivery);
         let fetched;
         let auth = match &self.auth {
             Some(Auth { name, source }) => Some((
@@ -253,7 +251,7 @@ impl Export for Webhook {
         let url = self.target.url.as_str();
         let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
         let mut body = SecureVec::new();
-        for i in 0u64.. {
+        for i in 0u32.. {
             // A `ChainBytes` read ends with the closure. Keep the current line in custody across the POST,
             // and reuse the wiped buffer for subsequent lines.
             let next = batch.with(|bytes| {
@@ -281,10 +279,8 @@ impl Export for Webhook {
                 accepted += 1;
                 continue;
             }
-            key.truncate(stem);
-            let _ = write!(key, "{i}");
             let mut headers = fixed;
-            headers[stated] = ("idempotency-key", key.as_bytes());
+            headers[stated] = ("idempotency-key", key.line(i));
             let request = Fetch {
                 method: "POST",
                 url,
