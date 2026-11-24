@@ -24,7 +24,7 @@ The message is the ASCII string `busbar.export.idempotency.v1`, one zero byte, t
 without userinfo or a fragment. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
 record's index in that set. A delivery before the deployment is stamped returns F_BUSY with Retry-After 1 s
 and sends nothing. A 2xx is the receiver's receipt (custody ACCEPTED, the default). `ACK{accepted}` counts the
-consumed prefix, including permanent drops and empty records.
+consumed prefix: delivered and empty records. A permanently refused line is never counted as delivered.
 
 - A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. With no records consumed,
   the sink reports the failure and any facts. For a retryable HTTP status, those facts include the status
@@ -34,7 +34,14 @@ consumed prefix, including permanent drops and empty records.
 - After consuming any records, the sink reports only the prefix count on a stop. If attempts remain, core
   uses its own backoff and offers the suffix under a fresh delivery ID. Core drops the suffix when the
   attempt budget is exhausted. Both a whole-set retry and a suffix delivery increment `attempt`.
-- Any other non-2xx answer drops that one line and warns BUSBAR-busbar-export-webhook-7071.
+- Any other non-2xx answer (for example 400, 401, 403, 404, 413, 422) is a permanent refusal, not acceptance:
+  it stops the batch at that line. As the first record of a delivery, the sink warns
+  BUSBAR-busbar-export-webhook-7071 and the batch is answered REFUSED (`R_DENIED`, diagnostic 7071); core does not retry it, drops the
+  remaining set with reason `refused` and counts those lines in `busbar_export_dropped_total`. After a delivered
+  prefix, only that prefix is acknowledged; core offers the rest under a fresh delivery ID, where the refused
+  line is POSTed once more and, refused again, reported REFUSED as above (if the attempt budget is already
+  spent, core drops the rest as `attempts_exhausted`, also counted). Lines after a refused line in the same
+  set are not POSTed; they are counted in the same drop.
 - When the prefix is empty, a host refusal of the target returns REFUSED with diagnostic 7070. Transport
   failures such as a timeout or a size or quota limit return FAILED with diagnostic 7072. Core owns how those
   returned diagnostic fields are presented.

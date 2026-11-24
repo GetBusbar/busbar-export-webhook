@@ -199,7 +199,8 @@ fn auth_of(mut h: Header) -> Auth {
 
 impl Export for Webhook {
     /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <prefix>-<delivery>-<i>` on every
-    /// one. `ACK{accepted}` counts the consumed prefix, including permanent drops and empty records.
+    /// one. `ACK{accepted}` counts the consumed prefix (delivered and empty records); a permanent refusal stops the
+    /// batch and, as the first record, is answered REFUSED (BUSBAR-7071), never acknowledged.
     async fn deliver(
         &self,
         h: &'static Host,
@@ -295,16 +296,22 @@ impl Export for Webhook {
                 Err(e) => return post::stopped(i, || post::step_fail(&self.target.log, e)),
                 Ok(answer) => match post::verdict(answer.status) {
                     Verdict::Sent => (),
-                    Verdict::Dropped => {
+                    // A permanent refusal is not acceptance: the line is never counted as consumed. As the
+                    // first record it is refused to core (dropped as `refused`, counted); after a delivered
+                    // prefix only that prefix is acknowledged and core offers the rest again.
+                    Verdict::Refused => {
                         let status = answer.status;
-                        h.log_error(
-                            level::WARN,
-                            post::NON_2XX,
-                            &format!(
-                                "request-log webhook {} answered status {status}; this log was dropped",
-                                self.target.log
-                            ),
-                        );
+                        return post::stopped(i, || {
+                            h.log_error(
+                                level::WARN,
+                                post::NON_2XX,
+                                &format!(
+                                    "request-log webhook {} answered status {status}; this log was dropped",
+                                    self.target.log
+                                ),
+                            );
+                            post::refused_fail(&self.target.log, status)
+                        });
                     }
                     Verdict::Retry => {
                         return post::stopped(i, || {

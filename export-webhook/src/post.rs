@@ -3,7 +3,10 @@
 
 //! What becomes of a batch: the lines, the verdict on each POST's answer, and the answer `deliver` gives core.
 //!
-//! The sink counts consumed records in the ACK prefix, including empty records and permanent drops (BUSBAR-7071).
+//! The sink counts consumed records in the ACK prefix: delivered (2xx) and empty records. A permanent refusal is
+//! never acceptance: it stops the batch, and when it is the first record the answer is REFUSED with BUSBAR-7071,
+//! which core drops as `refused` and counts in `busbar_export_dropped_total` (after a delivered prefix the ACK
+//! covers only that prefix, and core offers the rest again under a fresh delivery id).
 //! A transport error or an HTTP 408, 425, 429 or 5xx stops the batch. Core owns backoff and retry decisions
 //! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
 //! to the suffix after a positive partial ACK.
@@ -16,7 +19,7 @@ use busbar_plugin_abi::secure::SecureVec;
 
 /// BUSBAR-7070: the host refused the target.
 const DISABLED: u16 = 7070;
-/// BUSBAR-7071: a line was dropped (the receiver answered a status that will not pass).
+/// BUSBAR-7071: the receiver refused a line with a status that will not pass; the batch is refused to core.
 pub const NON_2XX: u16 = 7071;
 /// BUSBAR-7072: a transport failure.
 const TRANSPORT_ERROR: u16 = 7072;
@@ -141,8 +144,8 @@ pub fn prefix_for(
 pub enum Verdict {
     /// 2xx: the receiver took it.
     Sent,
-    /// A status that will not pass on a resend: the line is dropped and warned (BUSBAR-7071).
-    Dropped,
+    /// A status that will not pass on a resend: the batch stops and is refused to core (BUSBAR-7071).
+    Refused,
     /// A retryable status (408, 425, 429, 5xx) stops the batch.
     Retry,
 }
@@ -163,7 +166,7 @@ pub fn verdict(status: u16) -> Verdict {
     match status {
         200..=299 => Verdict::Sent,
         408 | 425 | 429 | 500..=599 => Verdict::Retry,
-        _ => Verdict::Dropped,
+        _ => Verdict::Refused,
     }
 }
 
@@ -179,6 +182,17 @@ pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)])
         Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
         None => fail,
     }
+}
+
+/// A permanent refusal from the receiver, reported to core as REFUSED (export contract: core drops the lines as
+/// `refused` and counts them in `busbar_export_dropped_total`; it never retries a REFUSED answer). A REFUSED
+/// Fail carries no facts, so the status rides in the text. Built only when core will read it (see `stopped`).
+pub fn refused_fail(target: &str, status: u16) -> Fail {
+    Fail::refused_because(
+        refused::R_DENIED,
+        format!("request-log webhook {target} refused the batch with status {status}"),
+    )
+    .with_error(NON_2XX)
 }
 
 /// The Fail a failed step carries. The text names the target only as the log lines do (masked).
@@ -223,7 +237,7 @@ pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<Reply, Fail
     }
 }
 
-/// `ACK{accepted}` carries the count of consumed records, including permanent drops and empty records.
+/// `ACK{accepted}` carries the count of consumed records: delivered and empty ones, never a refused one.
 pub fn ack(accepted: u32) -> Result<Reply, Fail> {
     let mut reply = Reply::with_capacity(16);
     reply.put_pod(
