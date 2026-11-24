@@ -144,7 +144,9 @@ fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, v)| std::str::from_utf8(v).ok())
-        .and_then(|v| v.trim().parse().ok())
+        .map(|v| v.trim_matches([' ', '\t']))
+        .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|v| v.parse().ok())
 }
 
 pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
@@ -164,7 +166,6 @@ pub fn upstream_fail(target: &str, status: u16, retry_after_s: Option<u64>) -> F
         failed::F_UPSTREAM,
         format!("request-log webhook {target} answered status {status}"),
     )
-    .with_error(NON_2XX)
     .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
     match retry_after_s {
         Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),

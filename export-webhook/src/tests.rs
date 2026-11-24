@@ -87,30 +87,30 @@ fn headers_that_cannot_be_sent_are_named() {
         "Proxy-Connection",
     ] {
         assert_eq!(
-            config::unbuildable(&header(framing, lit("v")), None),
+            config::unbuildable(&header(framing, lit("v")), None, false),
             Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
-            config::unbuildable(&header(name, lit("v")), None),
+            config::unbuildable(&header(name, lit("v")), None, false),
             Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\nb")), None),
+        config::unbuildable(&header("X-Key", lit("a\nb")), None, false),
         Some(config::NOT_HTTP)
     );
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\tb c")), None),
+        config::unbuildable(&header("X-Key", lit("a\tb c")), None, false),
         None
     );
     // A handle's bytes are judged only once known.
     let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
-    assert_eq!(config::unbuildable(&handle(), None), None);
+    assert_eq!(config::unbuildable(&handle(), None, false), None);
     assert_eq!(
-        config::unbuildable(&handle(), Some(b"a\x7fb")),
+        config::unbuildable(&handle(), Some(b"a\x7fb"), false),
         Some(config::NOT_HTTP)
     );
 }
@@ -423,14 +423,11 @@ fn the_verdict_table() {
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_abi::fail::{fact, failed};
     let stop = || post::upstream_fail("https://h.example", 429, Some(30));
-    // Nothing taken: the stop's Fail, with the receiver's facts and the declared number.
+    // Nothing taken: the stop's Fail, with the receiver's facts and no dropped-line diagnostic.
     let Err(fail) = post::answer(0, Some(stop())) else {
         panic!("a stop before the first line is the stop's Fail");
     };
-    assert_eq!(
-        (fail.code(), fail.error()),
-        (failed::F_UPSTREAM, post::NON_2XX)
-    );
+    assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
     let facts: Vec<(u32, u64)> = fail.facts().collect();
     assert_eq!(
         facts,
@@ -493,4 +490,57 @@ fn limits_map_the_1x_keys_into_core_words() {
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":601}"#).is_err());
     assert!(l(r#"{"url":"https://h","delivery_timeout_secs":946080000}"#).is_err());
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
+}
+
+#[test]
+fn current_and_legacy_headers_enforce_the_declared_handle_range() {
+    for value in [0, 65_536] {
+        for header in [
+            format!(r#"{{"name":"X-Key","value":{{"$secret":{value}}}}}"#),
+            format!(r#"["X-Key",{{"$secret":{value}}}]"#),
+        ] {
+            let bag = format!(r#"{{"url":"https://h","auth_header":{header}}}"#);
+            assert!(config::parse(bag.as_bytes()).is_err());
+        }
+    }
+    assert!(
+        config::parse(br#"{"url":"https://h","auth_header":["X-Key",{"$secret":65535}]}"#).is_ok()
+    );
+}
+
+#[test]
+fn fragments_do_not_change_the_http_target_or_the_key_scope() {
+    let first = target::parse("https://h.example/logs?key=1").expect("target");
+    let second = target::parse("https://h.example/logs?key=1#section").expect("target");
+    assert_eq!(first.url, second.url);
+}
+
+#[test]
+fn retry_after_accepts_only_decimal_seconds_with_http_whitespace() {
+    for (value, seconds) in [
+        (" 123\t", Some(123)),
+        ("+3", None),
+        ("\u{a0}8", None),
+        ("", None),
+    ] {
+        let headers = [("retry-after".to_owned(), SecureVec::from(value.as_bytes()))];
+        assert_eq!(
+            post::verdict(503, &headers),
+            Verdict::Retry {
+                status: 503,
+                retry_after_s: seconds
+            }
+        );
+    }
+}
+
+#[test]
+fn generated_http_fields_appear_only_once() {
+    for name in ["CONTENT-TYPE", "Idempotency-Key"] {
+        let hd = header(name, Value::Literal("value".into()));
+        assert!(config::unbuildable(&hd, None, false).is_some());
+    }
+    let auth = header("Authorization", Value::Literal("value".into()));
+    assert!(config::unbuildable(&auth, None, true).is_some());
+    assert!(config::unbuildable(&auth, None, false).is_none());
 }

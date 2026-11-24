@@ -10,7 +10,7 @@
       "description": "The webhook target, http:// or https://. The operator may write a secret reference (env, file or module); core resolves it to this plain string before the sink sees it. Core's egress policy and transport judgement decide whether the destination is allowed. A userinfo becomes an Authorization: Basic header; an ambiguous URL (an @ after the host) is refused."
     },
     "auth_header": {
-      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. The name must be an HTTP token other than a framing or connection field. 1.x's [name, value] string pair is read and converted.",
+      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. The name must be an HTTP token other than a framing or connection field, Content-Type or Idempotency-Key. Authorization requires a target without generated Basic authorization. 1.x's [name, value] string pair is read and converted.",
       "oneOf": [
         { "type": "null" },
         {
@@ -55,13 +55,15 @@
       ]
     },
     "delivery_timeout_secs": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 1,
+      "maximum": 600,
       "description": "1.x only: converted by open into core's limits.timeout_ms and removed from the bag."
     },
     "max_inflight_deliveries": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 0,
+      "maximum": 65535,
       "description": "1.x only: converted by open into core's limits.max_inflight and removed from the bag."
     }
   }

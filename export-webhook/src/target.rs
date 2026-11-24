@@ -97,6 +97,8 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
     // `set_*` fail only for a URL that cannot carry a userinfo, which a host-bearing http(s) URL is not.
     let _ = u.set_username("");
     let _ = u.set_password(None);
+    // Fragments are client-side identifiers and are never part of the HTTP request target.
+    u.set_fragment(None);
     Ok(Target {
         url: String::from(u),
         basic,
