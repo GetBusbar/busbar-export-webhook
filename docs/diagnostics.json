@@ -5,7 +5,7 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-target-refused",
     "title": "Webhook log target refused by the host",
-    "summary": "The host refused the webhook exporter's target due to egress or transport policy. The sink returns this refusal when the delivery stops before consuming a record. After a positive prefix, the sink returns its count and core offers the suffix under a fresh delivery ID.",
+    "summary": "The host refused the webhook exporter's target due to egress or transport policy. The sink includes this diagnostic in its returned refusal when the delivery stops before consuming a record. After a positive prefix, the sink returns its count and core offers the suffix under a fresh delivery ID.",
     "action": "Fix the named webhook exporter's `url` (a destination the host's egress and transport policy admit) and reload the configuration.",
     "since": "1.6.0",
     "retired": false
@@ -27,8 +27,8 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-delivery-transport-error",
     "title": "Webhook log delivery transport error",
-    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size or quota limit. If the sink stops before consuming a record, it returns the failure. Core keeps the delivery ID and increments the attempt for a transport retry. A returned limit failure drops the set. After a positive prefix, the sink returns only its count and core offers the suffix with a fresh delivery ID and a higher attempt.",
-    "action": "Check the receiver's reachability and any applicable size or quota limits. Core's retry and breaker policy governs transport retries.",
+    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size or quota limit. If the sink stops before consuming a record, it includes this diagnostic in the returned failure. Core keeps the delivery ID and increments the attempt for a transport retry. A returned limit failure drops the set. After a positive prefix, the sink returns only its count and core offers the suffix with a fresh delivery ID and a higher attempt.",
+    "action": "Check the receiver's reachability and any applicable size or quota limits. Core applies its retry schedule and attempt limit.",
     "since": "1.6.0",
     "retired": false
   },

@@ -23,7 +23,8 @@ fn a_current_bag_is_not_older() {
     let p = parsed(
         r#"{"url":"https://h.example/x","auth_header":{"name":"Authorization","value":{"$secret":1}}}"#,
     );
-    assert!(!p.older);
+    assert!(!p.rewrite);
+    assert!(!p.omit_unbuildable_header);
     assert_eq!(p.url.as_str(), "https://h.example/x");
     assert!(matches!(p.header, Some(Header { value: Value::Secret(h), .. }) if h.n == 1));
 }
@@ -33,7 +34,8 @@ fn a_1x_bag_is_older_and_its_pair_reads_as_the_object() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key","tok"],"delivery_timeout_secs":2,"max_inflight_deliveries":64}"#,
     );
-    assert!(p.older);
+    assert!(p.rewrite);
+    assert!(p.omit_unbuildable_header);
     assert_eq!((p.timeout_secs, p.max_inflight), (Some(2), Some(64)));
     let h = p.header.expect("the pair");
     assert_eq!(h.name, "X-Key");
@@ -79,7 +81,8 @@ fn canonical_preserves_original_url_and_decoded_literal_text() {
     let p = parsed(
         r#"{"url":"HTTPS://h.example/path#notes","auth_header":{"name":"X-Key","value":"caf\u00e9 \"ok\""},"max_inflight_deliveries":null,"delivery_timeout_secs":null}"#,
     );
-    assert!(p.older, "an object literal denotes unstamped settings");
+    assert!(p.rewrite, "an object literal denotes unstamped settings");
+    assert!(p.omit_unbuildable_header);
     let bag = config::canonical(p.url.as_str(), p.header.as_ref()).expect("canonical JSON");
     let again = config::parse(&bag).expect("canonical settings");
     assert_eq!(again.url.as_str(), "HTTPS://h.example/path#notes");
@@ -142,6 +145,17 @@ fn a_userinfo_becomes_basic_and_leaves_the_url() {
     // An empty username with a password still sends `:password`.
     let t = target::parse("https://:pw@h.example/").expect("target");
     assert_eq!(t.basic.as_deref(), Some(&b"Basic OnB3"[..]));
+}
+
+#[test]
+fn a_fragment_leaves_the_normalized_path_and_query_intact() {
+    let destination = "https://hooks.example/path?q=1";
+    for url in [destination, "HTTPS://hooks.example:443/path?q=1#notes"] {
+        let target = target::parse(url).expect("target");
+        assert_eq!(target.url.as_str(), destination);
+        assert_eq!(target.log, "https://hooks.example/***?***");
+        assert!(target.basic.is_none());
+    }
 }
 
 #[test]
@@ -307,7 +321,8 @@ const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]
 #[test]
 fn pinned_lines_and_keys_of_a_clean_batch() {
     let batch = records(&PINNED_LINES);
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let prefix =
+        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
     let posted: Vec<(String, &[u8])> = read_lines(&batch)
         .expect("records")
         .into_iter()
@@ -322,16 +337,25 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
     assert_eq!(posted, want);
 }
 
-/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
-/// depends on every key and data byte, so distinct inputs give distinct prefixes here.
-fn mac(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`).
+fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
     let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
-    for (n, byte) in key.iter().chain([0xffu8].iter()).chain(data).enumerate() {
+    for (n, byte) in key.iter().copied().chain([0xff]).chain(data).enumerate() {
         let lane = n % 4;
-        state[lane] = (state[lane] ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        state[lane] = (state[lane] ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
     }
-    Some(state.iter().flat_map(|s| s.to_be_bytes()).collect())
+    let mut digest = [0; 32];
+    for (chunk, word) in digest.chunks_exact_mut(8).zip(state) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+fn mac_prefix(key: &[u8], parts: &[&[u8]]) -> Option<[u8; 16]> {
+    mac(key, parts.iter().flat_map(|part| part.iter().copied()))
+        .first_chunk::<16>()
+        .copied()
 }
 
 const DEPLOYMENT_A: [u8; 16] = *b"deployment-id-aa";
@@ -347,10 +371,11 @@ fn hex(bytes: &[u8]) -> String {
 /// `hex(trunc16(HMAC-SHA256(deployment_id, "busbar.export.idempotency.v1" 0x00 url)))-hex(delivery)-line`.
 #[test]
 fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
+    let prefix =
+        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
     let mut scope = b"busbar.export.idempotency.v1\0".to_vec();
     scope.extend_from_slice(URL_1.as_bytes());
-    let expected = mac(&DEPLOYMENT_A, &scope).unwrap();
+    let expected = mac(&DEPLOYMENT_A, scope);
     assert_eq!(
         prefix[..],
         expected[..16],
@@ -370,7 +395,7 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
 #[test]
 fn keys_are_scoped_by_deployment_and_destination() {
     let scoped = |deployment, url| {
-        let prefix = post::prefix_for(Some(deployment), mac, url).unwrap();
+        let prefix = post::prefix_for(Some(deployment), mac_prefix, url).unwrap();
         key(&prefix, 41, 0)
     };
     let a1 = scoped(DEPLOYMENT_A, URL_1);
@@ -382,7 +407,7 @@ fn keys_are_scoped_by_deployment_and_destination() {
 /// The key omits the raw deployment ID and its hex encoding.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).unwrap();
+    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).unwrap();
     let key = key(&prefix, 41, 0);
     assert!(!key.contains(&hex(&DEPLOYMENT_A)));
     assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
@@ -408,7 +433,9 @@ fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
 /// A failing host MAC refuses the delivery; it never sends an unscoped key.
 #[test]
 fn a_failed_mac_never_sends_an_unscoped_key() {
-    assert!(post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1).is_err());
+    let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
+        .expect_err("no prefix without a MAC");
+    assert_eq!(fail.code(), busbar_plugin_abi::fail::failed::F_INTERNAL);
 }
 
 #[test]

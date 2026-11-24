@@ -13,14 +13,15 @@ First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (modu
 
 `busbar-export-webhook` is a `kind: export` busbar plugin on the MIN-3 interface (`busbar-plugin-abi`). It POSTs
 each request-log line (the `logs` stream), as the compact JSON line it is, to the operator's URL through the host's
-FETCH step. The plugin never dials, retries, times a request or bounds its own concurrency: busbar's core owns the
-batching, the delivery's identity, the retry schedule and breaker, the per-delivery timeout and the in-flight bound
-(`limits`), the egress and TLS judgement of the target, and the secret's custody.
+FETCH step. Busbar's core owns batching, delivery identity, retry scheduling, the per-delivery timeout and
+in-flight bound (`limits`), egress and TLS policy, and secret custody. Status-only FETCH returns the response
+status and headers and closes the connection without reading the response body.
 
 For each line the plugin sends `content-type: application/json`, the Basic authorization derived from usable URL userinfo
 (a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`.
-`<prefix>` is 32 hex digits of HMAC-SHA256 keyed by the deployment id over the target URL: it scopes the key to one
-deployment and one destination. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
+`<prefix>` encodes the first 16 bytes of HMAC-SHA256 as 32 lowercase hex digits. The key is the deployment ID.
+The message is the ASCII string `busbar.export.idempotency.v1`, one zero byte, then the normalized FETCH URL
+without userinfo or a fragment. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
 record's index in that set. A delivery before the deployment is stamped returns F_BUSY with Retry-After 1 s
 and sends nothing. A 2xx is the receiver's receipt (custody ACCEPTED, the default). `ACK{accepted}` counts the
 consumed prefix, including permanent drops and empty records.
@@ -28,14 +29,20 @@ consumed prefix, including permanent drops and empty records.
 - A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. With no records consumed,
   the sink reports the failure and any facts. For a retryable HTTP status, those facts include the status
   and a valid `Retry-After` value. The sink reads delta-seconds only, as ASCII digits that fit in an unsigned
-  64-bit integer, with optional surrounding spaces or tabs. Core applies its retry policy and keeps the
-  delivery ID when it resends the whole set.
+  64-bit integer, with optional surrounding spaces or tabs. Core keeps the delivery ID when it resends the
+  whole set.
 - After consuming any records, the sink reports only the prefix count on a stop. Core uses its own backoff and
   assigns a fresh delivery ID to the remaining records. Both a whole-set retry and a suffix delivery increment
   `attempt`.
 - Any other non-2xx answer drops that one line and warns BUSBAR-busbar-export-webhook-7071.
-- A target the host refuses (egress policy or transport judgement) returns REFUSED with
-  BUSBAR-busbar-export-webhook-7070 when the prefix is empty. Fix `url` and reload.
+- When the prefix is empty, a host refusal of the target returns REFUSED with diagnostic 7070. Transport
+  failures such as a timeout or a size or quota limit return FAILED with diagnostic 7072. Core owns how those
+  returned diagnostic fields are presented.
+
+At the pinned core revision, delivery starts at attempt one and has at most three attempts, including any suffix
+deliveries. Core uses jittered exponential backoff with a 100 ms floor and a 250 ms initial ceiling, and caps a
+wait including `Retry-After` at 300 s. A returned refusal or limit failure from the active binding drops
+the remaining set.
 
 Diagnostics are documented in [docs/diagnostics.json](docs/diagnostics.json).
 
@@ -46,8 +53,8 @@ settings (unknown keys are refused):
 
 | key | default | meaning |
 |---|---|---|
-| `url` | required | The webhook target, `https://` (or `http://`, which core's transport judgement decides on). May be a secret reference (`{env:}`, `{file:}`, `{module:}`); the plugin always sees the plain string. |
-| `auth_header` | none | `{ name, value }`: one header sent on every delivery; `value` is a secret reference. The name must be an HTTP token other than a framing or connection field. |
+| `url` | required | Use an `https://` webhook target that meets core's egress and TLS policy. The settings parser also accepts `http://`, but the host's `OPEN_WEB` FETCH class requires HTTPS for delivery. A secret reference (`{env:}`, `{file:}`, `{module:}`) is resolved to the plain string. |
+| `auth_header` | none | One header, expressed as `{ name, value }` with a secret reference for `value`. The name must be an HTTP token and follow the field restrictions below. |
 
 The delivery timeout and the in-flight bound are core's `limits` (`timeout_ms`, `max_inflight`), written beside
 `module`, not in these settings.
@@ -64,17 +71,21 @@ Security notes:
   name (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`,
   `keep-alive`, `proxy-connection`). Current and older settings both refuse `auth_header` names that
   duplicate a plugin-generated header, regardless of case. This covers `Content-Type`, `Idempotency-Key` and
-  `Authorization` when the URL produces a Basic header. A refusal names the field and omits its value.
+  `Authorization` when the URL produces a Basic header. Both settings shapes also refuse the names
+  `busbar-sealed-fields` and `busbar-sealed-query`, regardless of case. Core reserves these names for its own
+  metadata. A refusal names the field and omits its value.
 - Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as
   `/***` and a query as `?***`.
 
 ## Older settings (`open` is the migration)
 
-`open` converts an older bag on every load path and answers the canonical one: `delivery_timeout_secs` becomes
-`limits.timeout_ms` and `max_inflight_deliveries` becomes `limits.max_inflight` (a `0` was effectively `1`); the
-`[name, value]` header pair becomes `{ name, value }`; a 1.x literal header value is handed to core to lift into a
-secret file; an `auth_header` 1.5.5 left out (an unbuildable one in a 1.x bag) is left out. A current bag converts
-to nothing and writes nothing.
+`open` converts older settings to their canonical form. Numeric `delivery_timeout_secs` moves to
+`limits.timeout_ms` and numeric `max_inflight_deliveries` moves to `limits.max_inflight` (a `0` was effectively `1`).
+Explicit null limit keys are removed without setting a core limit, and current header validation still applies
+when those null keys are the only legacy syntax. The `[name, value]` header pair becomes `{ name, value }`.
+Core lifts a 1.x literal header value into a secret file. Migration preserves 1.5.5's omission of unbuildable
+headers for bags with a numeric legacy limit, a header pair, or a literal header value, subject to the
+field-name refusals above. A current bag needs no rewrite.
 
 ## Build
 
