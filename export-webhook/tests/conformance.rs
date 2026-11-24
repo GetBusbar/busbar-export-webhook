@@ -59,7 +59,7 @@ fn a_current_bag_settles_nothing() {
 }
 
 #[test]
-fn a_1x_bag_moves_its_limits_to_core() {
+fn a_1x_bag_reports_its_numeric_limits_to_core() {
     let bag = br#"{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}},"delivery_timeout_secs":2,"max_inflight_deliveries":64}"#;
     suites::migrate(
         &PLUGIN,
@@ -91,7 +91,7 @@ fn explicit_null_legacy_limits_are_removed_without_setting_core_limits() {
 }
 
 #[test]
-fn a_zero_in_flight_bound_becomes_one() {
+fn a_zero_legacy_in_flight_bound_is_reported_as_one() {
     let bag = br#"{"url":"https://hooks.example/","max_inflight_deliveries":0}"#;
     suites::migrate(
         &PLUGIN,
@@ -180,6 +180,23 @@ fn a_null_legacy_limit_keeps_current_header_validation() {
         panic!("converting open accepted the framing field");
     };
     assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+}
+
+#[test]
+fn a_failed_open_auth_lookup_names_the_field_and_preserves_the_refusal() {
+    let h = Harness::admit(&PLUGIN, FakeNeeds::new()).expect("the image is admitted");
+    let bag = operator(URL);
+    h.check("auth-lookup", &bag)
+        .expect("the secret reference and header name are valid");
+    let Err(OpenError::Config { code, text, error }) = h.open_export("auth-lookup", &bag) else {
+        panic!("the unscripted secret lookup must refuse open");
+    };
+    assert_eq!(code, refused::R_DENIED);
+    assert!(error.is_none());
+    assert_eq!(
+        text,
+        "could not resolve settings.auth_header.value (core refused the step)"
+    );
 }
 
 #[test]

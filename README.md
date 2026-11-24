@@ -13,8 +13,8 @@ First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (modu
 
 `busbar-export-webhook` is a `kind: export` busbar plugin on the MIN-3 interface (`busbar-plugin-abi`). It POSTs
 each request-log line (the `logs` stream), as the compact JSON line it is, to the operator's URL through the host's
-FETCH step. Busbar's core owns batching, delivery identity, retry scheduling, the per-delivery timeout and
-in-flight bound (`limits`), egress and TLS policy, and secret custody. Status-only FETCH returns the response
+FETCH step. Busbar's core owns batching, delivery identity, retry scheduling, per-delivery deadlines,
+queue admission, egress and TLS policy, and secret custody. Status-only FETCH returns the response
 status and headers and closes the connection without reading the response body.
 
 For each line the plugin sends `content-type: application/json`, the Basic authorization derived from usable URL userinfo
@@ -31,9 +31,9 @@ consumed prefix, including permanent drops and empty records.
   and a valid `Retry-After` value. The sink reads delta-seconds only, as ASCII digits that fit in an unsigned
   64-bit integer, with optional surrounding spaces or tabs. Core keeps the delivery ID when it resends the
   whole set.
-- After consuming any records, the sink reports only the prefix count on a stop. Core uses its own backoff and
-  assigns a fresh delivery ID to the remaining records. Both a whole-set retry and a suffix delivery increment
-  `attempt`.
+- After consuming any records, the sink reports only the prefix count on a stop. If attempts remain, core
+  uses its own backoff and offers the suffix under a fresh delivery ID. Core drops the suffix when the
+  attempt budget is exhausted. Both a whole-set retry and a suffix delivery increment `attempt`.
 - Any other non-2xx answer drops that one line and warns BUSBAR-busbar-export-webhook-7071.
 - When the prefix is empty, a host refusal of the target returns REFUSED with diagnostic 7070. Transport
   failures such as a timeout or a size or quota limit return FAILED with diagnostic 7072. Core owns how those
@@ -56,8 +56,8 @@ settings (unknown keys are refused):
 | `url` | required | Use an `https://` webhook target that meets core's egress and TLS policy. The settings parser also accepts `http://`, but the host's `OPEN_WEB` FETCH class requires HTTPS for delivery. A secret reference (`{env:}`, `{file:}`, `{module:}`) is resolved to the plain string. |
 | `auth_header` | none | One header, expressed as `{ name, value }` with a secret reference for `value`. The name must be an HTTP token and follow the field restrictions below. |
 
-The delivery timeout and the in-flight bound are core's `limits` (`timeout_ms`, `max_inflight`), written beside
-`module`, not in these settings.
+At the pinned core revision, canonical serving uses a 30-second deadline per delivery call. Each export
+instance has a bounded queue of waiting lines and processes one delivery call at a time.
 
 Security notes:
 
@@ -77,10 +77,18 @@ Security notes:
 - Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as
   `/***` and a query as `?***`.
 
-## Older settings (`open` is the migration)
+## Older settings
 
-`open` converts older settings to their canonical form. Numeric `delivery_timeout_secs` moves to
-`limits.timeout_ms` and numeric `max_inflight_deliveries` moves to `limits.max_inflight` (a `0` was effectively `1`).
+For an unstamped deployment, core's `ConvertUnstamped` open accepts the plugin's canonical settings and
+`CORE_CFG(LIMITS)` record. The plugin removes the legacy keys from the settings and reports
+`delivery_timeout_secs` in milliseconds as `timeout_ms` and `max_inflight_deliveries` as `max_inflight`,
+using `1` for a legacy `0`.
+
+On a stamped deployment, numeric legacy limits can pass the plugin's `CHECK`. Core refuses the
+`CORE_CFG(LIMITS)` record during `Canonical` open. For an unstamped conversion, core discards the
+migration-only pump before reexec. The canonical serving path uses core's defaults, including the
+30-second delivery deadline, regardless of the numeric values that the plugin reported.
+
 Explicit null limit keys are removed without setting a core limit, and current header validation still applies
 when those null keys are the only legacy syntax. The `[name, value]` header pair becomes `{ name, value }`.
 Core lifts a 1.x literal header value into a secret file. Migration preserves 1.5.5's omission of unbuildable

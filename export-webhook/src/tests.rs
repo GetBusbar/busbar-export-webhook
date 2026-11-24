@@ -554,6 +554,24 @@ fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
 }
 
 #[test]
+fn an_open_auth_lookup_failure_preserves_the_sdk_classification() {
+    use busbar_plugin_abi::need::need::NeedErr;
+
+    for error in [NeedErr::Absent, NeedErr::Timeout] {
+        let sdk = Fail::from(error);
+        let fail = crate::webhook::auth_lookup_fail(error);
+        assert_eq!((fail.status(), fail.code()), (sdk.status(), sdk.code()));
+        assert_eq!(
+            fail.text(),
+            format!(
+                "could not resolve settings.auth_header.value ({})",
+                sdk.text()
+            )
+        );
+    }
+}
+
+#[test]
 fn the_declared_numbers_ascend() {
     assert!(post::ERRORS.windows(2).all(|w| w[0] < w[1]));
 }
