@@ -249,8 +249,9 @@ impl Export for Webhook {
         }
         batch.with(|bytes| post::check(bytes, lines))?;
         let url = self.target.url.as_str();
-        let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        let mut at = 0usize;
         let mut body = SecureVec::new();
+        // At the top of each pass `i` records are consumed, so `i` is the ACK's prefix.
         for i in 0u32.. {
             // A `ChainBytes` read ends with the closure. Keep the current line in custody across the POST,
             // and reuse the wiped buffer for subsequent lines.
@@ -268,15 +269,11 @@ impl Export for Webhook {
             });
             at = match next {
                 Ok(Some(next)) => next,
-                Ok(None) => break,
-                Err(fail) => {
-                    stop = Some(fail);
-                    break;
-                }
+                Ok(None) => return post::ack(i),
+                Err(fail) => return post::stopped(i, || fail),
             };
             if body.is_empty() {
-                // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
-                accepted += 1;
+                // An empty record holds nothing to POST; it still counts, so the ACK stays a prefix of records.
                 continue;
             }
             let mut headers = fixed;
@@ -295,13 +292,11 @@ impl Export for Webhook {
             let answer = step::fetch_status(&request).await;
             body.clear();
             match answer {
-                Err(e) => {
-                    stop = Some(post::step_fail(&self.target.log, e));
-                    break;
-                }
-                Ok(answer) => match post::verdict(answer.status, &answer.headers) {
-                    Verdict::Sent => accepted += 1,
-                    Verdict::Dropped(status) => {
+                Err(e) => return post::stopped(i, || post::step_fail(&self.target.log, e)),
+                Ok(answer) => match post::verdict(answer.status) {
+                    Verdict::Sent => (),
+                    Verdict::Dropped => {
+                        let status = answer.status;
                         h.log_error(
                             level::WARN,
                             post::NON_2XX,
@@ -310,18 +305,15 @@ impl Export for Webhook {
                                 self.target.log
                             ),
                         );
-                        accepted += 1;
                     }
-                    Verdict::Retry {
-                        status,
-                        retry_after_s,
-                    } => {
-                        stop = Some(post::upstream_fail(&self.target.log, status, retry_after_s));
-                        break;
+                    Verdict::Retry => {
+                        return post::stopped(i, || {
+                            post::upstream_fail(&self.target.log, answer.status, &answer.headers)
+                        });
                     }
                 },
             }
         }
-        post::answer(accepted, stop)
+        post::ack(lines)
     }
 }

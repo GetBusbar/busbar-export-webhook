@@ -142,12 +142,9 @@ pub enum Verdict {
     /// 2xx: the receiver took it.
     Sent,
     /// A status that will not pass on a resend: the line is dropped and warned (BUSBAR-7071).
-    Dropped(u16),
-    /// A retryable status (408, 425, 429, 5xx) stops the batch. `retry_after_s` is the parsed delta-seconds.
-    Retry {
-        status: u16,
-        retry_after_s: Option<u64>,
-    },
+    Dropped,
+    /// A retryable status (408, 425, 429, 5xx) stops the batch.
+    Retry,
 }
 
 /// The `Retry-After` header as delta-seconds: ASCII digits with optional surrounding HTTP whitespace.
@@ -162,25 +159,23 @@ fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     value.parse().ok()
 }
 
-pub fn verdict(status: u16, headers: &[(String, SecureVec)]) -> Verdict {
+pub fn verdict(status: u16) -> Verdict {
     match status {
         200..=299 => Verdict::Sent,
-        408 | 425 | 429 | 500..=599 => Verdict::Retry {
-            status,
-            retry_after_s: retry_after(headers),
-        },
-        other => Verdict::Dropped(other),
+        408 | 425 | 429 | 500..=599 => Verdict::Retry,
+        _ => Verdict::Dropped,
     }
 }
 
-/// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy.
-pub fn upstream_fail(target: &str, status: u16, retry_after_s: Option<u64>) -> Fail {
+/// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy. It is
+/// built only when core will read it (see `stopped`).
+pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)]) -> Fail {
     let fail = Fail::failed_because(
         failed::F_UPSTREAM,
         format!("request-log webhook {target} answered status {status}"),
     )
     .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
-    match retry_after_s {
+    match retry_after(headers) {
         Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
         None => fail,
     }
@@ -218,15 +213,24 @@ pub fn step_fail(target: &str, e: NeedErr) -> Fail {
     }
 }
 
-/// `ACK{accepted}` carries the count of consumed records. A stop's failure and any facts go to core only
-/// when the batch stops before consuming a record.
-pub fn answer(accepted: u64, stop: Option<Fail>) -> Result<Reply, Fail> {
+/// A batch that stops before consuming a record answers the failure and its facts; after a partial delivery the
+/// host consumes only the acknowledged count, so the failure is never built.
+pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<Reply, Fail> {
     if accepted == 0 {
-        if let Some(fail) = stop {
-            return Err(fail);
-        }
+        Err(fail())
+    } else {
+        ack(accepted)
     }
+}
+
+/// `ACK{accepted}` carries the count of consumed records, including permanent drops and empty records.
+pub fn ack(accepted: u32) -> Result<Reply, Fail> {
     let mut reply = Reply::with_capacity(16);
-    reply.put_pod(export::tag::ACK, &Ack { accepted })?;
+    reply.put_pod(
+        export::tag::ACK,
+        &Ack {
+            accepted: u64::from(accepted),
+        },
+    )?;
     Ok(reply)
 }
