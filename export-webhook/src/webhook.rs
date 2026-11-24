@@ -40,7 +40,7 @@ pub struct Webhook {
     auth: Option<Auth>,
     settled: Settled,
     /// The `Idempotency-Key` prefix, once the deployment id is readable.
-    prefix: std::sync::OnceLock<[u8; 32]>,
+    prefix: std::sync::OnceLock<post::HexPrefix>,
 }
 
 /// A refusal of the settings: the field is named, the value never.
@@ -68,11 +68,11 @@ impl Open for Webhook {
         let mut header = parsed.header;
         if let Some(hd) = &header {
             let has_basic = target.basic.is_some();
-            let mut reason = config::unbuildable(hd, None, has_basic);
+            let mut reason = config::unbuildable(hd, has_basic);
             if reason.is_none() {
                 if let Value::Secret(s) = &hd.value {
                     let value = step::secret(SecretHandle(s.n)).await?;
-                    reason = config::unbuildable(hd, Some(&value), has_basic);
+                    reason = config::invalid_value(&value);
                 }
             }
             if let Some(why) = reason {
@@ -111,7 +111,7 @@ impl Open for Webhook {
         let unbuildable = parsed
             .header
             .as_ref()
-            .and_then(|hd| config::unbuildable(hd, None, target.basic.is_some()));
+            .and_then(|hd| config::unbuildable(hd, target.basic.is_some()));
         match unbuildable {
             Some(why) if !parsed.older => Err(config_refused(why)),
             _ => {
@@ -135,7 +135,7 @@ impl Open for Webhook {
 impl Webhook {
     /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
     /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
-    fn prefix(&self, h: &'static Host) -> Result<&[u8; 32], Fail> {
+    fn prefix(&self, h: &'static Host) -> Result<&post::HexPrefix, Fail> {
         if let Some(prefix) = self.prefix.get() {
             return Ok(prefix);
         }
@@ -144,7 +144,7 @@ impl Webhook {
             |key, data| {
                 h.hmac(Hash::Sha256, key, data)
                     .ok()
-                    .map(|mac| mac.as_slice().to_vec())
+                    .and_then(|mac| post::mac_prefix(mac.as_slice()))
             },
             &self.target.url,
         )?;
@@ -200,8 +200,11 @@ impl Export for Webhook {
         let mut fixed = [("", &b""[..]); 4];
         let mut stated = 0;
         for field in [
-            self.target.basic.as_deref().map(|v| ("authorization", v)),
-            Some(("content-type", &b"application/json"[..])),
+            self.target
+                .basic
+                .as_deref()
+                .map(|v| (config::AUTHORIZATION, v)),
+            Some((config::CONTENT_TYPE, &b"application/json"[..])),
             auth,
         ]
         .into_iter()
@@ -211,21 +214,20 @@ impl Export for Webhook {
             stated += 1;
         }
         batch.with(|bytes| post::check(bytes, lines))?;
-        let (mut accepted, mut stop, mut at) = (0u64, None, 0usize);
+        let mut at = 0;
         let mut line = SecureVec::new();
         for i in 0..lines {
             // A ChainBytes borrow ends with its closure. Hold just this POST's body across the await.
             let Some(next) = batch.with(|bytes| post::copy_line(bytes, at, &mut line))? else {
-                break;
+                return post::ack(i);
             };
             at = next;
             if line.is_empty() {
                 // An empty record holds nothing to POST; it still counts, so `accepted` stays a prefix of records.
-                accepted += 1;
                 continue;
             }
             let mut headers = fixed;
-            headers[stated] = ("idempotency-key", key.line(i));
+            headers[stated] = (config::IDEMPOTENCY_KEY, key.line(i));
             let request = Fetch {
                 method: "POST",
                 url: &self.target.url,
@@ -241,12 +243,12 @@ impl Export for Webhook {
             line.clear();
             match answer {
                 Err(e) => {
-                    stop = Some(post::step_fail(&self.target.log, e));
-                    break;
+                    return post::stopped(i, || post::step_fail(&self.target.log, e));
                 }
-                Ok(answer) => match post::verdict(answer.status, &answer.headers) {
-                    Verdict::Sent => accepted += 1,
-                    Verdict::Dropped(status) => {
+                Ok(answer) => match post::verdict(answer.status) {
+                    Verdict::Sent => (),
+                    Verdict::Dropped => {
+                        let status = answer.status;
                         h.log_error(
                             level::WARN,
                             post::NON_2XX,
@@ -255,18 +257,15 @@ impl Export for Webhook {
                                 self.target.log
                             ),
                         );
-                        accepted += 1;
                     }
-                    Verdict::Retry {
-                        status,
-                        retry_after_s,
-                    } => {
-                        stop = Some(post::upstream_fail(&self.target.log, status, retry_after_s));
-                        break;
+                    Verdict::Retry => {
+                        return post::stopped(i, || {
+                            post::upstream_fail(&self.target.log, answer.status, &answer.headers)
+                        });
                     }
                 },
             }
         }
-        post::answer(accepted, stop)
+        post::ack(lines)
     }
 }

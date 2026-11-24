@@ -87,32 +87,29 @@ fn headers_that_cannot_be_sent_are_named() {
         "Proxy-Connection",
     ] {
         assert_eq!(
-            config::unbuildable(&header(framing, lit("v")), None, false),
+            config::unbuildable(&header(framing, lit("v")), false),
             Some(config::FRAMING_NAME)
         );
     }
     for name in ["", "Bad Name", "Authorization: Bearer x", "na\tme"] {
         assert_eq!(
-            config::unbuildable(&header(name, lit("v")), None, false),
+            config::unbuildable(&header(name, lit("v")), false),
             Some(config::NOT_HTTP),
             "{name:?}"
         );
     }
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\nb")), None, false),
+        config::unbuildable(&header("X-Key", lit("a\nb")), false),
         Some(config::NOT_HTTP)
     );
     assert_eq!(
-        config::unbuildable(&header("X-Key", lit("a\tb c")), None, false),
+        config::unbuildable(&header("X-Key", lit("a\tb c")), false),
         None
     );
     // A handle's bytes are judged only once known.
     let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
-    assert_eq!(config::unbuildable(&handle(), None, false), None);
-    assert_eq!(
-        config::unbuildable(&handle(), Some(b"a\x7fb"), false),
-        Some(config::NOT_HTTP)
-    );
+    assert_eq!(config::unbuildable(&handle(), false), None);
+    assert_eq!(config::invalid_value(b"a\x7fb"), Some(config::NOT_HTTP));
 }
 
 #[test]
@@ -295,14 +292,18 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
 
 /// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`): every output byte
 /// depends on every key and data byte, so distinct inputs give distinct prefixes here.
-fn mac(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+fn raw_mac(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
     for (n, byte) in key.iter().chain([0xffu8].iter()).chain(data).enumerate() {
         let lane = n % 4;
         state[lane] = (state[lane] ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
         state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
     }
-    Some(state.iter().flat_map(|s| s.to_be_bytes()).collect())
+    state.iter().flat_map(|s| s.to_be_bytes()).collect()
+}
+
+fn mac(key: &[u8], data: &[u8]) -> Option<post::KeyPrefix> {
+    post::mac_prefix(&raw_mac(key, data))
 }
 
 const DEPLOYMENT_A: [u8; 16] = *b"deployment-id-aa";
@@ -321,7 +322,7 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac, URL_1).expect("a stamped deployment");
     let mut scope = b"busbar.export.idempotency.v1\0".to_vec();
     scope.extend_from_slice(URL_1.as_bytes());
-    let expected = mac(&DEPLOYMENT_A, &scope).unwrap();
+    let expected = raw_mac(&DEPLOYMENT_A, &scope);
     assert_eq!(
         prefix[..],
         expected[..16],
@@ -387,48 +388,23 @@ fn a_failed_mac_never_sends_an_unscoped_key() {
 
 #[test]
 fn the_verdict_table() {
-    let none: [(String, SecureVec); 0] = [];
-    assert_eq!(post::verdict(200, &none), Verdict::Sent);
-    assert_eq!(post::verdict(204, &none), Verdict::Sent);
+    assert_eq!(post::verdict(200), Verdict::Sent);
+    assert_eq!(post::verdict(204), Verdict::Sent);
     for dropped in [301, 400, 401, 403, 404, 410, 413, 422] {
-        assert_eq!(post::verdict(dropped, &none), Verdict::Dropped(dropped));
+        assert_eq!(post::verdict(dropped), Verdict::Dropped);
     }
     for stops in [408, 425, 429, 500, 502, 503, 504] {
-        assert_eq!(
-            post::verdict(stops, &none),
-            Verdict::Retry {
-                status: stops,
-                retry_after_s: None
-            }
-        );
+        assert_eq!(post::verdict(stops), Verdict::Retry);
     }
-    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
-    assert_eq!(
-        post::verdict(429, &after),
-        Verdict::Retry {
-            status: 429,
-            retry_after_s: Some(30)
-        }
-    );
-    let date = [(
-        "retry-after".to_owned(),
-        SecureVec::from(&b"Wed, 21 Oct 2026 07:28:00 GMT"[..]),
-    )];
-    assert_eq!(
-        post::verdict(503, &date),
-        Verdict::Retry {
-            status: 503,
-            retry_after_s: None
-        }
-    );
 }
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_abi::fail::{fact, failed};
-    let stop = || post::upstream_fail("https://h.example", 429, Some(30));
+    let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
+    let stop = || post::upstream_fail("https://h.example", 429, &after);
     // Nothing taken: the stop's Fail, with the receiver's facts and no dropped-line diagnostic.
-    let Err(fail) = post::answer(0, Some(stop())) else {
+    let Err(fail) = post::stopped(0, stop) else {
         panic!("a stop before the first line is the stop's Fail");
     };
     assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
@@ -441,8 +417,17 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
         ]
     );
     // A prefix taken: ACK{n}, the stop is core's to meet on the resend.
-    assert!(post::answer(3, Some(stop())).is_ok());
-    assert!(post::answer(0, None).is_ok());
+    assert!(post::stopped(3, || panic!("partial ACK needs no failure")).is_ok());
+    assert!(post::ack(0).is_ok());
+    let date = [(
+        "retry-after".to_owned(),
+        SecureVec::from(&b"Wed, 21 Oct 2026 07:28:00 GMT"[..]),
+    )];
+    let fail = post::upstream_fail("https://h.example", 503, &date);
+    assert_eq!(
+        fail.facts().collect::<Vec<_>>(),
+        [(fact::FACT_BACKEND_STATUS, 503)]
+    );
 }
 
 #[test]
@@ -528,13 +513,11 @@ fn retry_after_accepts_only_decimal_seconds_with_http_whitespace() {
         ("", None),
     ] {
         let headers = [("retry-after".to_owned(), SecureVec::from(value.as_bytes()))];
-        assert_eq!(
-            post::verdict(503, &headers),
-            Verdict::Retry {
-                status: 503,
-                retry_after_s: seconds
-            }
-        );
+        let fail = post::upstream_fail("https://h.example", 503, &headers);
+        let retry_after = fail
+            .facts()
+            .find(|(key, _)| *key == busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S);
+        assert_eq!(retry_after.map(|(_, seconds)| seconds), seconds);
     }
 }
 
@@ -542,9 +525,9 @@ fn retry_after_accepts_only_decimal_seconds_with_http_whitespace() {
 fn generated_http_fields_appear_only_once() {
     for name in ["CONTENT-TYPE", "Idempotency-Key"] {
         let hd = header(name, Value::Literal("value".into()));
-        assert!(config::unbuildable(&hd, None, false).is_some());
+        assert!(config::unbuildable(&hd, false).is_some());
     }
     let auth = header("Authorization", Value::Literal("value".into()));
-    assert!(config::unbuildable(&auth, None, true).is_some());
-    assert!(config::unbuildable(&auth, None, false).is_none());
+    assert!(config::unbuildable(&auth, true).is_some());
+    assert!(config::unbuildable(&auth, false).is_none());
 }

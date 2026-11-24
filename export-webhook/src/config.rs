@@ -169,6 +169,10 @@ pub fn canonical(url: &str, header: Option<&Header>) -> SecureVec {
     SecureVec::from(sonic_rs::to_vec(&bag).unwrap_or_default())
 }
 
+pub const AUTHORIZATION: &str = "authorization";
+pub const CONTENT_TYPE: &str = "content-type";
+pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
+
 /// Header names the sink's request states itself (framing and connection fields): a configured one could desync
 /// the exchange, so it is never sent.
 const FRAMING: [&str; 9] = [
@@ -196,33 +200,31 @@ fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// Whether a header value's bytes can be sent: tab, space, visible ASCII and non-ASCII, no other control byte.
-fn value_builds(value: &[u8]) -> bool {
+/// A header value may contain tab, space, visible ASCII and non-ASCII. Refuse other control bytes.
+pub fn invalid_value(value: &[u8]) -> Option<&'static str> {
     value
         .iter()
-        .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f))
+        .any(|b| (*b < 0x20 && *b != b'\t') || *b == 0x7f)
+        .then_some(NOT_HTTP)
 }
 
-/// What is wrong with the header, `value` being the bytes when they are known (a literal, or a secret `open`
-/// fetched); a handle `check` cannot resolve is judged by its name alone.
-pub fn unbuildable(header: &Header, value: Option<&[u8]>, has_basic: bool) -> Option<&'static str> {
+/// Check the configured name and any literal value. A secret handle's bytes are checked after fetching.
+pub fn unbuildable(header: &Header, has_basic: bool) -> Option<&'static str> {
     let name = header.name.as_bytes();
     if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
         return Some(FRAMING_NAME);
     }
-    if header.name.eq_ignore_ascii_case("content-type")
-        || header.name.eq_ignore_ascii_case("idempotency-key")
-        || (has_basic && header.name.eq_ignore_ascii_case("authorization"))
+    if header.name.eq_ignore_ascii_case(CONTENT_TYPE)
+        || header.name.eq_ignore_ascii_case(IDEMPOTENCY_KEY)
+        || (has_basic && header.name.eq_ignore_ascii_case(AUTHORIZATION))
     {
         return Some(OWNED_NAME);
     }
     if name.is_empty() || name.len() > usize::from(u16::MAX) || !name.iter().all(|b| token(*b)) {
         return Some(NOT_HTTP);
     }
-    let known = match (&header.value, value) {
-        (_, Some(v)) => Some(v),
-        (Value::Literal(s), None) => Some(s.as_bytes()),
-        (Value::Secret(_), None) => None,
-    };
-    known.filter(|v| !value_builds(v)).map(|_| NOT_HTTP)
+    match &header.value {
+        Value::Literal(s) => invalid_value(s.as_bytes()),
+        Value::Secret(_) => None,
+    }
 }
