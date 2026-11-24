@@ -195,7 +195,16 @@ fn a_retryable_first_response_carries_its_status_and_wait_to_core() {
     let lines: [&[u8]; 2] = [br#"{"n":1}"#, br#"{"n":2}"#];
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"tok-123");
-    needs.fetch("POST", POSTED_URL, 429, &[("retry-after", b"30")], b"");
+    needs.fetch(
+        "POST",
+        POSTED_URL,
+        429,
+        &[
+            ("date", b"Wed, 21 Oct 2026 07:28:00 GMT"),
+            ("retry-after", b"30"),
+        ],
+        b"",
+    );
     let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
     h.set_deployment(DEPLOYMENT);
     let port = h.open_export("records", &operator()).expect("opens");
@@ -215,6 +224,51 @@ fn a_retryable_first_response_carries_its_status_and_wait_to_core() {
         "expected upstream status 429 and a 30-second retry delay, got {failure:?}"
     );
     assert_eq!(h.seen().len(), 1, "delivery stops at the first record");
+}
+
+#[test]
+fn an_unavailable_first_fetch_returns_a_transport_failure() {
+    let lines: [&[u8]; 2] = [br#"{"n":1}"#, br#"{"n":2}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let failure = h
+        .block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines))
+        .expect_err("the first FETCH has no scripted response");
+    let PortError::Failed {
+        code: failed::F_UNAVAILABLE,
+        error: Some(diagnostic),
+        ..
+    } = failure
+    else {
+        panic!("expected an unavailable transport with a diagnostic, got {failure:?}");
+    };
+    assert_eq!(diagnostic.number, 7072);
+    let calls = h.seen();
+    let [call] = calls.as_slice() else {
+        panic!("expected one FETCH before stopping, got {calls:?}");
+    };
+    assert_eq!((call.op, call.dest.as_str()), ("fetch", POSTED_URL));
+}
+
+#[test]
+fn an_unavailable_fetch_after_success_acknowledges_only_the_prefix() {
+    let lines: [&[u8]; 3] = [br#"{"n":1}"#, br#"{"n":2}"#, br#"{"n":3}"#];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/auth_header/value", b"tok-123");
+    needs.fetch("POST", POSTED_URL, 200, &[], b"");
+    let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+    h.set_deployment(DEPLOYMENT);
+    let port = h.open_export("records", &operator()).expect("opens");
+    let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
+    assert_acked(answer.expect("the first record is acknowledged"), 1);
+    let calls = h.seen();
+    assert_eq!(calls.len(), 2, "delivery stops at the unmatched FETCH");
+    for call in calls {
+        assert_eq!((call.op, call.dest.as_str()), ("fetch", POSTED_URL));
+    }
 }
 
 #[test]

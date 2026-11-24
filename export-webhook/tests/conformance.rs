@@ -6,6 +6,7 @@
 //! `Open::settled`). No `unsafe` anywhere in this repo's tests.
 
 use busbar_export_webhook::PLUGIN;
+use busbar_plugin_abi::export::STREAM_LOGS;
 use busbar_plugin_abi::fail::refused;
 use busbar_plugin_test::suites::harness::{status_code, Harness, OpenError};
 use busbar_plugin_test::suites::{self, MigrateExpect};
@@ -35,6 +36,13 @@ fn the_export_suite_runs_clean() {
     let mut needs = receiver();
     needs.fetch("POST", URL, 200, &[], b"");
     suites::export(&PLUGIN, &operator(URL), needs);
+}
+
+#[test]
+fn the_export_port_advertises_only_logs() {
+    let h = Harness::admit(&PLUGIN, receiver()).expect("the image is admitted");
+    let port = h.open_export("logs", &operator(URL)).expect("opens");
+    assert_eq!(port.streams(), 1 << STREAM_LOGS);
 }
 
 #[test]
