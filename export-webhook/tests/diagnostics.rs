@@ -45,7 +45,7 @@ fn a_permanent_drop_warns_with_a_declared_code_and_masked_target() {
         1,
         &[br#"{"n":1}"#],
     ))
-    .expect("a permanent rejection consumes the record");
+    .expect_err("a permanent rejection is refused to core, never acknowledged");
     assert!(h.undeclared().is_empty(), "the warning number is declared");
 
     let logs = h.logs();
