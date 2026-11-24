@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use busbar_export_webhook::PLUGIN;
 use busbar_plugin_abi::export::CUSTODY_ACCEPTED;
-use busbar_plugin_abi::fail::failed;
+use busbar_plugin_abi::fail::{failed, refused};
 use busbar_plugin_abi::need::{egress, need_flag, op};
 use busbar_plugin_test::fake_needs::{FakeNeeds, FetchNeed};
 use busbar_plugin_test::suites::harness::{Harness, OpenedPort};
@@ -271,20 +271,56 @@ fn an_unavailable_fetch_after_success_acknowledges_only_the_prefix() {
     }
 }
 
+/// A permanent refusal is not acceptance: a receiver answering 400 or 403 to the first line gets the batch
+/// reported to core as REFUSED (core drops it as `refused` and counts it in `busbar_export_dropped_total`),
+/// never as an ACK, and no later line is POSTed.
 #[test]
-fn a_permanent_drop_counts_toward_the_prefix_and_a_retry_stops_it() {
+fn a_permanent_refusal_of_the_first_line_is_refused_to_core_not_acknowledged() {
+    for status in [400, 403] {
+        let lines: [&[u8]; 2] = [br#"{"n":1}"#, br#"{"n":2}"#];
+        let mut needs = FakeNeeds::new();
+        needs.secret("/auth_header/value", b"tok-123");
+        needs.fetch("POST", POSTED_URL, status, &[], b"");
+        needs.fetch("POST", POSTED_URL, 200, &[], b"");
+        let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
+        h.set_deployment(DEPLOYMENT);
+        let port = h.open_export("records", &operator()).expect("opens");
+        let failure = h
+            .block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines))
+            .expect_err("a refused batch is not reported delivered");
+        let PortError::Refused {
+            code: refused::R_DENIED,
+            error: Some(diagnostic),
+            ..
+        } = failure
+        else {
+            panic!("expected status {status} refused to core with a diagnostic, got {failure:?}");
+        };
+        assert_eq!(diagnostic.number, 7071, "status {status}");
+        assert_eq!(
+            h.seen().len(),
+            1,
+            "status {status}: no line after the refused one is posted"
+        );
+    }
+}
+
+/// A refusal after delivered lines acknowledges only the delivered prefix: the refused line is not counted as
+/// consumed, so core offers it (and the rest) again under a fresh delivery id, where it is refused to core.
+#[test]
+fn a_permanent_refusal_after_a_prefix_acknowledges_only_the_prefix() {
     let lines: [&[u8]; 4] = [br#"{"n":1}"#, br#"{"n":2}"#, br#"{"n":3}"#, br#"{"n":4}"#];
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"tok-123");
-    for status in [200, 401, 429, 200] {
+    for status in [200, 401, 200, 200] {
         needs.fetch("POST", POSTED_URL, status, &[], b"");
     }
     let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
     h.set_deployment(DEPLOYMENT);
     let port = h.open_export("records", &operator()).expect("opens");
     let answer = h.block_on(port.deliver(cx(), STREAM_LOGS, DELIVERY, 1, &lines));
-    assert_acked(answer.expect("the completed prefix is acknowledged"), 2);
-    assert_eq!(h.seen().len(), 3, "the fourth line is not posted");
+    assert_acked(answer.expect("the delivered prefix is acknowledged"), 1);
+    assert_eq!(h.seen().len(), 2, "no line after the refused one is posted");
 }
 
 #[test]
