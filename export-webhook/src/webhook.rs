@@ -54,12 +54,12 @@ fn config_refused(words: &'static str) -> Fail {
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
     let target = target::parse(parsed.url.as_str()).map_err(config_refused)?;
-    if parsed
+    if let Some(why) = parsed
         .header
         .as_ref()
-        .is_some_and(|header| config::conflicting_name(&header.name, target.basic.is_some()))
+        .and_then(|header| config::reserved_name(&header.name, target.basic.is_some()))
     {
-        return Err(config_refused(config::CONFLICTING_NAME));
+        return Err(config_refused(why));
     }
     let limits = migrate::limits(&parsed).map_err(config_refused)?;
     Ok((parsed, target, limits))
@@ -86,7 +86,7 @@ impl Open for Webhook {
                 },
             };
             match unbuildable {
-                Some(why) if !parsed.older => return Err(config_refused(why)),
+                Some(why) if !parsed.omit_unbuildable_header => return Err(config_refused(why)),
                 Some(_) => {
                     // 1.5.5 left such a header out and POSTed the line without it.
                     h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
@@ -100,7 +100,7 @@ impl Open for Webhook {
         let lift = matches!(header.as_ref().map(|hd| &hd.value), Some(Value::Literal(_)));
         let settled = Settled {
             config: parsed
-                .older
+                .rewrite
                 .then(|| config::canonical(parsed.url.as_str(), header.as_ref()))
                 .transpose()
                 .map_err(|_| {
@@ -132,7 +132,7 @@ impl Open for Webhook {
         let (parsed, target, _) = read(config)?;
         let unbuildable = parsed.header.as_ref().and_then(config::unbuildable);
         match unbuildable {
-            Some(why) if !parsed.older => Err(config_refused(why)),
+            Some(why) if !parsed.omit_unbuildable_header => Err(config_refused(why)),
             _ => {
                 ends.fetch(target.url.as_str(), egress::OPEN_WEB);
                 Ok(())
@@ -160,10 +160,9 @@ impl Webhook {
         }
         let prefix = post::prefix_for(
             h.deployment_id().map(|id| id.0),
-            |key, data| {
-                h.hmac(Hash::Sha256, key, data)
-                    .ok()
-                    .map(|mac| mac.as_slice().to_vec())
+            |key, parts| {
+                let mac = h.hmac_parts(Hash::Sha256, key, parts).ok()?;
+                mac.as_slice().first_chunk::<16>().copied()
             },
             self.target.url.as_str(),
         )?;
@@ -279,7 +278,7 @@ impl Export for Webhook {
                 cert: None,
                 egress: egress::OPEN_WEB,
             };
-            // Status only (core 3.0): the host discards the receiver's body, whatever its length.
+            // Status only (core 3.0): the host returns after the response head.
             let answer = step::fetch_status(&request).await;
             body.clear();
             match answer {
