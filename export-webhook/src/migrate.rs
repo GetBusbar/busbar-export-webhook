@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `open`'s own conversion of an older bag (IF §47; called only from `open`, `check` and `settled`): 1.x's two
-//! limits keys leave the bag for core's `limits` as `CORE_CFG(LIMITS)`, the `[name, value]` header becomes the
-//! object, a 1.x literal header value is handed to core to lift into a secret file (`CORE_CFG(LIFT)`), a zero
-//! in-flight bound becomes the 1 it effectively was, and a header 1.5.5 left out is left out here. A current bag
+//! limits keys leave the bag. Numeric limits move to core's `limits` as `CORE_CFG(LIMITS)` and a zero in-flight
+//! bound becomes the 1 it effectively was. A `[name, value]` header becomes an object, a 1.x literal value
+//! goes to core to lift into a secret file (`CORE_CFG(LIFT)`), and a header 1.5.5 left out stays out. A current bag
 //! (`{url}` or `{url, auth_header}` with a handle) converts to nothing and writes nothing.
 
 use busbar_plugin_abi::export::{self, CustodyRec, CUSTODY_ACCEPTED};
@@ -46,7 +46,7 @@ const LIFT_POINTER: &str = "\"/auth_header/value\"";
 pub struct Settled {
     /// The canonical bag, when the bag `open` was given was an older shape.
     pub config: Option<SecureVec>,
-    /// The `limits` object (JSON), when the older bag held a limits key.
+    /// The `limits` object (JSON), when the older bag held a numeric limit.
     pub limits: Option<String>,
     /// The CONFIG's header value is a 1.x literal: core lifts it.
     pub lift: bool,

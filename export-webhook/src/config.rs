@@ -163,10 +163,15 @@ struct Bag {
     url: SecretText,
     #[serde(default)]
     auth_header: Option<HeaderIn>,
-    #[serde(default)]
-    max_inflight_deliveries: Option<u64>,
-    #[serde(default)]
-    delivery_timeout_secs: Option<u64>,
+    #[serde(default, deserialize_with = "present_limit")]
+    max_inflight_deliveries: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present_limit")]
+    delivery_timeout_secs: Option<Option<u64>>,
+}
+
+/// Preserve a present null as `Some(None)`. A missing key takes the field's default.
+fn present_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
+    Option::<u64>::deserialize(d).map(Some)
 }
 
 /// The bag parsed: what the instance runs on, and what an older shape needs converted.
@@ -177,8 +182,10 @@ pub struct Parsed {
     pub timeout_secs: Option<u64>,
     /// 1.x's `max_inflight_deliveries`, as written.
     pub max_inflight: Option<u64>,
-    /// The bag holds a 1.x marker: a limits value, the pair header, or a literal header value.
-    pub older: bool,
+    /// The bag uses a legacy key or header shape and needs a canonical rewrite.
+    pub rewrite: bool,
+    /// The bag has a numeric legacy limit, a header pair, or a literal header value.
+    pub omit_unbuildable_header: bool,
 }
 
 /// What a bag that does not parse says (never the text it refused).
@@ -191,16 +198,22 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
         HeaderIn::Object(h) => h,
         HeaderIn::Pair(name, value) => Header { name, value },
     });
-    let limits = bag.max_inflight_deliveries.is_some() || bag.delivery_timeout_secs.is_some();
+    let timeout_secs = bag.delivery_timeout_secs.flatten();
+    let max_inflight = bag.max_inflight_deliveries.flatten();
     let literal = header
         .as_ref()
         .is_some_and(|h| matches!(h.value, Value::Literal(_)));
+    let omit_unbuildable_header =
+        timeout_secs.is_some() || max_inflight.is_some() || pair || literal;
     Ok(Parsed {
         url: bag.url,
         header,
-        timeout_secs: bag.delivery_timeout_secs,
-        max_inflight: bag.max_inflight_deliveries,
-        older: limits || pair || literal,
+        timeout_secs,
+        max_inflight,
+        rewrite: omit_unbuildable_header
+            || bag.delivery_timeout_secs.is_some()
+            || bag.max_inflight_deliveries.is_some(),
+        omit_unbuildable_header,
     })
 }
 
@@ -223,8 +236,7 @@ pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, sonic_
     Ok(json)
 }
 
-/// Header names the sink's request states itself (framing and connection fields): a configured one could desync
-/// the exchange, so it is never sent.
+/// Framing and connection fields that the connector owns or prohibits.
 const FRAMING: [&str; 9] = [
     "content-length",
     "transfer-encoding",
@@ -238,17 +250,29 @@ const FRAMING: [&str; 9] = [
 ];
 
 /// Why an auth header cannot be sent: its name is a framing or connection field.
-pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connection field the sink's own request states itself (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header";
+pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connection field the connector owns or prohibits (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header";
 /// Why an auth header cannot be sent: its name is not an RFC 9110 token, or its value holds a control byte other
 /// than tab.
 pub const NOT_HTTP: &str = "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header";
-/// Why an otherwise valid name is refused in both current and legacy settings.
-pub const CONFLICTING_NAME: &str = "settings.auth_header.name conflicts with a webhook request field (content-type, idempotency-key, or authorization when the URL supplies Basic authentication); rename or remove the header";
+/// Why a plugin-generated field name is refused in both current and legacy settings.
+const CONFLICTING_NAME: &str = "settings.auth_header.name conflicts with a webhook request field (content-type, idempotency-key, or authorization when the URL supplies Basic authentication); rename or remove the header";
 
-pub fn conflicting_name(name: &str, basic: bool) -> bool {
-    name.eq_ignore_ascii_case("content-type")
+/// Why core's sealed-value metadata cannot be configured as an auth header.
+const CORE_RESERVED_NAME: &str = "settings.auth_header.name is reserved for core's sealed-value metadata (busbar-sealed-fields, busbar-sealed-query); rename or remove the header";
+
+pub fn reserved_name(name: &str, basic: bool) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("busbar-sealed-fields")
+        || name.eq_ignore_ascii_case("busbar-sealed-query")
+    {
+        Some(CORE_RESERVED_NAME)
+    } else if name.eq_ignore_ascii_case("content-type")
         || name.eq_ignore_ascii_case("idempotency-key")
         || (basic && name.eq_ignore_ascii_case("authorization"))
+    {
+        Some(CONFLICTING_NAME)
+    } else {
+        None
+    }
 }
 
 fn token(b: u8) -> bool {

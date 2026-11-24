@@ -65,6 +65,24 @@ fn a_1x_bag_moves_its_limits_to_core() {
 }
 
 #[test]
+fn explicit_null_legacy_limits_are_removed_without_setting_core_limits() {
+    for bag in [
+        &br#"{"url":"https://hooks.example/","delivery_timeout_secs":null}"#[..],
+        &br#"{"url":"https://hooks.example/","max_inflight_deliveries":null}"#[..],
+    ] {
+        suites::migrate(
+            &PLUGIN,
+            bag,
+            FakeNeeds::new(),
+            MigrateExpect::Settled {
+                config: Some(br#"{"url":"https://hooks.example/"}"#),
+                core_cfg: &[],
+            },
+        );
+    }
+}
+
+#[test]
 fn a_zero_in_flight_bound_becomes_one() {
     let bag = br#"{"url":"https://hooks.example/","max_inflight_deliveries":0}"#;
     suites::migrate(
@@ -145,6 +163,18 @@ fn a_current_bag_with_an_unbuildable_header_is_refused() {
 }
 
 #[test]
+fn a_null_legacy_limit_keeps_current_header_validation() {
+    let bag = br#"{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":null}"#;
+    let h = Harness::admit(&PLUGIN, receiver()).expect("the image is admitted");
+    let check = h.check("null-limit", bag).expect_err("check refuses");
+    assert_eq!(status_code(&check), Some(refused::R_CONFIG));
+    let Err(open) = h.open_converting("null-limit", bag) else {
+        panic!("converting open accepted the framing field");
+    };
+    assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+}
+
+#[test]
 fn a_current_bag_with_an_unusable_resolved_header_value_is_refused() {
     let mut needs = FakeNeeds::new();
     needs.secret("/auth_header/value", b"Bearer fixture\x7f");
@@ -182,6 +212,38 @@ fn generated_field_collisions_are_refused_before_resolving_secrets() {
         panic!("converting open accepted a collision");
     };
     assert_eq!(status_code(&open), Some(refused::R_CONFIG));
+    assert!(h.needs().scrub_slots().is_empty());
+}
+
+#[test]
+fn core_metadata_headers_are_refused_before_resolving_secrets() {
+    let h = Harness::admit(&PLUGIN, receiver().scrubbing()).expect("the image is admitted");
+    for name in ["Busbar-Sealed-Fields", "BUSBAR-SEALED-QUERY"] {
+        let header = format!(r#""auth_header":{{"name":"{name}","value":{{"env":"W"}}}}"#);
+        let current = format!(r#"{{"url":"https://hooks.example/",{header}}}"#);
+        let legacy =
+            format!(r#"{{"url":"https://hooks.example/",{header},"max_inflight_deliveries":8}}"#);
+        let Err(current_open) = h.open("reserved", current.as_bytes()) else {
+            panic!("open accepted core metadata");
+        };
+        let Err(legacy_open) = h.open_converting("reserved", legacy.as_bytes()) else {
+            panic!("converting open accepted core metadata");
+        };
+        for error in [
+            current_open,
+            legacy_open,
+            h.check("reserved", current.as_bytes())
+                .expect_err("check refuses"),
+            h.check("reserved", legacy.as_bytes())
+                .expect_err("check refuses"),
+        ] {
+            let OpenError::Config { code, text, .. } = error else {
+                panic!("core metadata must be refused as a config error");
+            };
+            assert_eq!(code, refused::R_CONFIG);
+            assert!(text.starts_with("settings.auth_header.name is reserved for core"));
+        }
+    }
     assert!(h.needs().scrub_slots().is_empty());
 }
 

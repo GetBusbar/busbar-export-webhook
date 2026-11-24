@@ -116,14 +116,19 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
             masked(&u),
         ))
     };
-    // Adopt the parser's serialization even if validation failed. Remove userinfo and fragment
-    // in place, since the URL setters can allocate a temporary copy. Truncation wipes the tail.
-    let mut url = SecureVec::from(String::from(u).into_bytes());
+    // Adopt the serialization even on refusal so the buffer is wiped. If anything is removed,
+    // retain only a destination-sized buffer and let the original allocation drop.
+    let url = SecureVec::from(String::from(u).into_bytes());
     let (userinfo, host, end, basic, log) = parts?;
-    if userinfo != host {
-        url.copy_within(host..end, userinfo);
-    }
-    url.truncate(end - (host - userinfo));
+    let url = if userinfo == host && end == url.len() {
+        url
+    } else {
+        let mut destination = SecureVec::zeroed(userinfo + (end - host));
+        let (prefix, authority_through_query) = destination.split_at_mut(userinfo);
+        prefix.copy_from_slice(&url[..userinfo]);
+        authority_through_query.copy_from_slice(&url[host..end]);
+        destination
+    };
     Ok(Target {
         url: SecretText::from_utf8(url).map_err(|_| NOT_URL)?,
         basic,
