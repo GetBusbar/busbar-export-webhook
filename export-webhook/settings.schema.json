@@ -7,10 +7,10 @@
   "properties": {
     "url": {
       "type": "string",
-      "description": "The webhook target, http:// or https://. The operator may write a secret reference (env, file or module); core resolves it to this plain string before the sink sees it. Core's egress policy and transport judgement decide whether the destination is allowed. Userinfo can supply an Authorization: Basic header. A literal @ must appear within the authority of the original http:// or https:// URL. The plugin removes userinfo and fragments from the request destination."
+      "description": "The parser accepts http:// and https://. Delivery requires https:// under core's OPEN_WEB egress class and remains subject to core's egress and TLS policy. Core resolves an operator's secret reference (env, file or module) to this plain string. Userinfo can supply an Authorization: Basic header. A literal @ must appear within the authority of the original http:// or https:// URL. The plugin removes userinfo and fragments from the request destination."
     },
     "auth_header": {
-      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. Names are case-insensitive. The name must be an HTTP token other than a framing or connection field. The plugin refuses content-type and idempotency-key, and refuses authorization when the URL supplies a Basic field. The 1.x pair and literal value forms are converted, with historically unbuildable headers omitted.",
+      "description": "Optional auth header, sent on every delivery. The value is a secret reference (core binds it to a handle). Null omits the header. Names are case-insensitive. The name must be an HTTP token other than a framing or connection field. Both current and 1.x settings refuse busbar-sealed-fields, busbar-sealed-query, content-type, idempotency-key, and authorization when the URL supplies a Basic field. The 1.x pair and literal value forms are converted. Historically unbuildable headers are omitted when a numeric legacy limit, header pair, or literal value is present, subject to the field-name refusals above.",
       "oneOf": [
         { "type": "null" },
         {
@@ -58,13 +58,13 @@
       "type": ["integer", "null"],
       "minimum": 1,
       "maximum": 600,
-      "description": "1.x only: converted by open into core's limits.timeout_ms and removed from the bag."
+      "description": "Legacy key. Open moves a numeric value to core's limits.timeout_ms and removes the key. Null removes the key without setting a limit or relaxing current header validation."
     },
     "max_inflight_deliveries": {
       "type": ["integer", "null"],
       "minimum": 0,
       "maximum": 65535,
-      "description": "1.x only: converted by open into core's limits.max_inflight and removed from the bag."
+      "description": "Legacy key. Open moves a numeric value to core's limits.max_inflight and removes the key. Null removes the key without setting a limit or relaxing current header validation."
     }
   },
   "allOf": [

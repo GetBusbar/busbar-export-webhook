@@ -23,10 +23,9 @@ const TRANSPORT_ERROR: u16 = 7072;
 /// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 
-/// The sink reads none of a receiver's answer body: every POST is a status-only FETCH (`step::fetch_status`,
-/// core 3.0), so the host discards the body as it arrives and a receiver that answers at any length is judged
-/// by its status alone. A status-only FETCH states no body cap, so this is 0. (The 4 KiB cap it replaces made
-/// a receiver answering more than that a transport failure, resent for ever.)
+/// Every POST is a status-only FETCH (`step::fetch_status`, core 3.0): the host returns the status and
+/// headers and closes the connection without reading the response body. The status-only request
+/// sets `max_body` to 0.
 pub const RESPONSE_CAP: u64 = 0;
 
 /// The record at byte `at` of a delivered batch, in place: its body, which is exactly one line (a newline byte in
@@ -71,8 +70,8 @@ pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The HMAC domain of the `Idempotency-Key` prefix (DES-347 r3 §2).
-const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1";
+/// The HMAC domain and its zero-byte separator (DES-347 r3 §2).
+const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
 
 /// The `Idempotency-Key` of every line of delivery `delivery`, up to the line's index: `<prefix hex>-<delivery
 /// hex>-`, with room for the index `deliver` appends per line. `(delivery, i)` stays stable on a whole-set
@@ -87,15 +86,14 @@ pub fn key_stem(prefix: &[u8; 16], delivery: u64) -> String {
     key
 }
 
-/// The instance's key prefix: the first 16 bytes of `HMAC-SHA256(key = deployment id, data = KEY_DOMAIN 0x00
-/// url)`, with the canonical FETCH destination as `url` (DES-347 r3 §2, PM amendment B). `mac` is the host's
-/// HMAC-SHA256. Keep its input in secure custody because the destination may contain a credential.
+/// Derive the instance's key prefix over the domain, zero byte and canonical FETCH destination (DES-347 r3 §2,
+/// PM amendment B). `mac_prefix` returns the first 16 bytes of the host's HMAC-SHA256 over those borrowed parts.
 ///
 /// While the deployment id is unreadable (boot steps 2a/2b, `--check-config`), the answer is F_BUSY with
 /// Retry-After 1 s (§2.1).
 pub fn prefix_for(
     deployment: Option<[u8; 16]>,
-    mac: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
+    mac_prefix: impl FnOnce(&[u8], &[&[u8]]) -> Option<[u8; 16]>,
     url: &str,
 ) -> Result<[u8; 16], Fail> {
     let Some(deployment) = deployment else {
@@ -105,23 +103,12 @@ pub fn prefix_for(
         )
         .with_fact(fact::FACT_RETRY_AFTER_S, 1));
     };
-    let key_error = || {
+    mac_prefix(&deployment, &[KEY_DOMAIN, url.as_bytes()]).ok_or_else(|| {
         Fail::failed_because(
             failed::F_INTERNAL,
             "the request-log webhook could not derive its delivery key",
         )
-    };
-    let mut scope =
-        SecureVec::with_capacity(KEY_DOMAIN.len() + 1 + url.len()).map_err(|_| key_error())?;
-    scope.extend_from_slice(KEY_DOMAIN);
-    scope.extend_from_slice(&[0]);
-    scope.extend_from_slice(url.as_bytes());
-    mac(&deployment, &scope)
-        .and_then(|mac| {
-            mac.get(..16)
-                .and_then(|head| <[u8; 16]>::try_from(head).ok())
-        })
-        .ok_or_else(key_error)
+    })
 }
 
 /// What the receiver's answer means for one line.
