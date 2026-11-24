@@ -6,11 +6,12 @@
 use busbar_plugin_abi::export::{self, Export};
 use busbar_plugin_abi::fail::{failed, refused, Fail};
 use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
-use busbar_plugin_abi::need::need::{self as step, Fetch};
+use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{Full, Out, Reply};
 use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_abi::types::Status;
 use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
 
@@ -50,6 +51,20 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
+/// Add the field name to the SDK's classification of a failed OPEN secret lookup.
+pub(super) fn auth_lookup_fail(error: NeedErr) -> Fail {
+    let fail = Fail::from(error);
+    let text = format!(
+        "could not resolve settings.auth_header.value ({})",
+        fail.text()
+    );
+    if fail.status() == Status::REFUSED {
+        Fail::refused_because(fail.code(), text)
+    } else {
+        Fail::failed_because(fail.code(), text)
+    }
+}
+
 /// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
@@ -68,18 +83,14 @@ fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
 impl Open for Webhook {
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         let (parsed, target, limits) = config.with(read)?;
-        if parsed.max_inflight == Some(0) {
-            h.log(
-                level::INFO,
-                "changed settings.max_inflight_deliveries: 0 -> 1 (the historical effective per-instance limit)",
-            );
-        }
         let header = if let Some(header) = parsed.header {
             let unbuildable = match config::unbuildable(&header) {
                 Some(why) => Some(why),
                 None => match &header.value {
                     Value::Secret(s) => {
-                        let value = step::secret(SecretHandle(s.n)).await?;
+                        let value = step::secret(SecretHandle(s.n))
+                            .await
+                            .map_err(auth_lookup_fail)?;
                         (!config::value_builds(&value)).then_some(config::NOT_HTTP)
                     }
                     Value::Literal(_) => None,
@@ -109,6 +120,12 @@ impl Open for Webhook {
             limits,
             lift,
         };
+        if parsed.max_inflight == Some(0) {
+            h.log(
+                level::INFO,
+                "proposed limits.max_inflight of 1 for legacy settings.max_inflight_deliveries of 0",
+            );
+        }
         Ok(Webhook {
             target,
             auth: header.map(auth_of),
@@ -126,8 +143,8 @@ impl Open for Webhook {
         settled.map_or(Ok(()), |settled| settled.write(w))
     }
 
-    /// DRY_RUN: the shapes `open` accepts, judged without a Need (a secret's bytes are not read), and the one
-    /// endpoint every delivery will FETCH.
+    /// DRY_RUN: validate the plugin's settings shape without a Need and declare the endpoint that
+    /// delivery will FETCH. Core decides which migration records it accepts.
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (parsed, target, _) = read(config)?;
         let unbuildable = parsed.header.as_ref().and_then(config::unbuildable);

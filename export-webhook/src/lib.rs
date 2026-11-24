@@ -5,21 +5,25 @@
 //! (`busbar-plugin-abi`): `export.<name>.module: request-log-webhook`. One header, [`PLUGIN`], linked into the
 //! binary as a compiled-in row or exported by the sibling `busbar-export-webhook-plugin` cdylib as its one symbol.
 //!
-//! Core owns everything around the POST: batching, the delivery's identity, retries and backoff, the per-delivery
-//! timeout and the in-flight bound (`limits`), the egress and TLS judgement of the target, and the secret's
-//! custody. The sink states the one endpoint it will FETCH, POSTs each line of a `logs` batch as the compact JSON
-//! line it is, with `content-type: application/json`, the URL's userinfo as `Authorization: Basic` (the userinfo
-//! never rides in the URL), the instance's optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`
+//! Core owns batching, delivery identity, retries and backoff, per-delivery deadlines, queue admission, egress
+//! and TLS policy, and secret custody. The sink states the one endpoint it will FETCH and POSTs each compact
+//! JSON line of a `logs` batch with `content-type: application/json`, the URL's userinfo as
+//! `Authorization: Basic` (the userinfo never rides in the URL), the instance's optional `auth_header`, and
+//! `Idempotency-Key: <prefix>-<delivery>-<line>`
 //! (the prefix hex-encodes the first 16 bytes of HMAC-SHA256 keyed by the deployment ID over
 //! `busbar.export.idempotency.v1`, a zero byte, and the canonical FETCH URL). A 2xx is the receiver's receipt
 //! (ACCEPTED, the default custody). The ACK counts the consumed prefix, including permanent drops and empty
-//! records. Core keeps the ID for a whole-set retry and assigns a fresh ID to the suffix after a partial ACK.
+//! records. Core keeps the ID for a whole-set retry and offers a partial ACK's suffix under a fresh ID when
+//! attempts remain.
 //! A retryable HTTP status and any valid `Retry-After` delta-seconds reach core as failure facts only when the
 //! sink stops before consuming a record.
 //!
-//! **Settings** (`open` is the migration, IF §47): `url` (a reference-capable plain value) and `auth_header`
-//! (`{ name, value }`, the value a secret). 1.x's `delivery_timeout_secs` and `max_inflight_deliveries` are
-//! removed by `open`. Numeric values move into core's `limits` (`CORE_CFG(LIMITS)`).
+//! Settings are `url` (a reference-capable plain value) and `auth_header` (`{ name, value }`, the value a
+//! secret). For 1.x conversion (IF §47), `open` removes `delivery_timeout_secs` and `max_inflight_deliveries`
+//! from the settings rewrite and reports numbers via `CORE_CFG(LIMITS)`. At the pinned core revision,
+//! `ConvertUnstamped` accepts that record and `Canonical` open refuses it. The migration-only pump is
+//! discarded before reexec. Canonical serving uses core's defaults, including a 30-second delivery deadline,
+//! with a bounded queue of waiting lines and one delivery call at a time per instance.
 //!
 //! No `unsafe`: the image's one `unsafe` token is the SDK's own `export!` in the cdylib crate.
 

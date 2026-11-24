@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `open`'s own conversion of an older bag (IF §47; called only from `open`, `check` and `settled`): 1.x's two
-//! limits keys leave the bag. Numeric limits move to core's `limits` as `CORE_CFG(LIMITS)` and a zero in-flight
-//! bound becomes the 1 it effectively was. A `[name, value]` header becomes an object, a 1.x literal value
-//! goes to core to lift into a secret file (`CORE_CFG(LIFT)`), and a header 1.5.5 left out stays out. A current bag
-//! (`{url}` or `{url, auth_header}` with a handle) converts to nothing and writes nothing.
+//! Legacy settings conversion (IF §47). The plugin drops the two 1.x limits keys from the rewritten bag
+//! and reports numeric values via `CORE_CFG(LIMITS)`, using 1 for the historical effective value of zero.
+//! The pinned core accepts that record in `ConvertUnstamped` and refuses it in `Canonical` open. Core's
+//! canonical serving path uses its own default limits.
+//!
+//! A `[name, value]` header becomes an object. Core lifts a 1.x literal value into a secret file
+//! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
+//! with a handle) needs no rewrite.
 
 use busbar_plugin_abi::export::{self, CustodyRec, CUSTODY_ACCEPTED};
 use busbar_plugin_abi::records::{core_cfg, settled, Full, Out, Writer};
