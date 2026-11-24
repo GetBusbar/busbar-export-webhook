@@ -465,8 +465,8 @@ fn the_verdict_table() {
     assert_eq!(post::verdict(200), Verdict::Sent);
     assert_eq!(post::verdict(204), Verdict::Sent);
     assert_eq!(post::verdict(299), Verdict::Sent);
-    for dropped in [301, 400, 401, 403, 404, 410, 413, 422] {
-        assert_eq!(post::verdict(dropped), Verdict::Dropped);
+    for refused in [301, 400, 401, 403, 404, 410, 413, 422] {
+        assert_eq!(post::verdict(refused), Verdict::Refused);
     }
     for stops in [408, 425, 429, 500, 502, 503, 504, 599] {
         assert_eq!(post::verdict(stops), Verdict::Retry);
