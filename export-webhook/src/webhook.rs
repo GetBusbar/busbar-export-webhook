@@ -5,7 +5,7 @@
 
 use busbar_plugin_abi::export::{self, Export};
 use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
 use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
@@ -160,6 +160,7 @@ impl Open for Webhook {
         d.methods(export::M_DELIVER)
             .schema(SCHEMA)
             .ref_path("/url")
+            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url")
             .secret_path("/auth_header/value")
             .secret_path("/auth_header/1")
             .errors(post::ERRORS)
@@ -177,7 +178,8 @@ impl Webhook {
         let prefix = post::prefix_for(
             h.deployment_id().map(|id| id.0),
             |key, parts| {
-                let mac = h.hmac_parts(Hash::Sha256, key, parts).ok()?;
+                let mut mac = Digest::empty();
+                h.hmac_parts_into(Hash::Sha256, key, parts, &mut mac).ok()?;
                 mac.as_slice().first_chunk::<16>().copied()
             },
             self.target.url.as_str(),
