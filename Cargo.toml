@@ -3,7 +3,7 @@
 # RENDERED by `busbar-release plugin heal`, in part: only the block between the BEGIN and END RENDERED
 # markers in [patch.crates-io], and core's git URL. That block contains the rows this Cargo.lock reaches
 # from core's root [patch.crates-io] at the commit named in the BEGIN marker. Core's crates are named
-# https://github.com/GetBusbar/busbar (CI fetches them from the forge). Heal overwrites hand edits to
+# https://github.com/GetBusbar/busbar.git (CI fetches them from the forge). Heal overwrites hand edits to
 # generated content. Everything else in this file is this repository's own.
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
@@ -32,7 +32,7 @@ edition = "2021"
 rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
-repository = "https://github.com/GetBusbar/busbar-export-webhook"
+repository = "https://github.com/GetBusbar/busbar.git-export-webhook"
 
 # SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a test-only feature.
 [workspace.metadata.busbar]
@@ -60,7 +60,7 @@ large_futures = "deny"
 
 [workspace.dependencies]
 # The plugin SDK at core dev, the `.busbar-ref` revision.
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "a973195b2806d73cb841f052a949fa036f7315b9", version = "=1.6.0-rc.2", features = ["json", "codec"] }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "fecb58f3e9b4c3d737ec36fe06a0905164891e1e", version = "=1.6.0-rc.2", features = ["json", "codec"] }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
