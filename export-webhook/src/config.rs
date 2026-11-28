@@ -8,7 +8,7 @@
 //! Nothing here echoes the text it refused: a refusal names the field, never the value (the url and the header's
 //! value are credentials most often).
 
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -3,16 +3,16 @@
 
 //! The sink's own logic, judged without a host: the settings grammar and its refusals, the target, the lines, the
 //! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
-//! answer) runs through the SDK's safe test host in `tests/`.
+//! answer) is `testing/conformance/cases.toml`, run by busbar-plugin-conformance.
 
 use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target;
-use busbar_plugin_abi::export::{self, Ack};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::export::{self, Ack};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::records::Records;
+use busbar_plugin_sdk::secure::SecureVec;
 
 fn parsed(bag: &str) -> config::Parsed {
     config::parse(bag.as_bytes()).unwrap_or_else(|e| panic!("{e}"))
@@ -301,7 +301,7 @@ fn a_newline_inside_a_record_is_not_a_line_break() {
 
 #[test]
 fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
-    use busbar_plugin_abi::fail::refused;
+    use busbar_plugin_sdk::fail::refused;
     let refusal = |batch: &[u8]| {
         let fail = post::check(batch, 2).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID);
@@ -319,7 +319,7 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
 /// export 4.0: `deliver` states its line count, and a batch that holds another number is refused whole.
 #[test]
 fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
-    use busbar_plugin_abi::fail::refused;
+    use busbar_plugin_sdk::fail::refused;
     let batch = records(&[b"one", b"two"]);
     for stated in [0, 1, 3, u32::MAX] {
         let fail = post::check(&batch, stated).expect_err("refused");
@@ -440,7 +440,7 @@ fn the_key_does_not_carry_the_deployment_id() {
 /// sends nothing; it never falls back to the bare delivery.
 #[test]
 fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
-    use busbar_plugin_abi::fail::{fact, failed};
+    use busbar_plugin_sdk::fail::{fact, failed};
     let Err(fail) = post::prefix_for(None, |_, _| panic!("no MAC without an id"), URL_1) else {
         panic!("no prefix without a deployment id");
     };
@@ -457,7 +457,7 @@ fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
 fn a_failed_mac_never_sends_an_unscoped_key() {
     let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
         .expect_err("no prefix without a MAC");
-    assert_eq!(fail.code(), busbar_plugin_abi::fail::failed::F_INTERNAL);
+    assert_eq!(fail.code(), busbar_plugin_sdk::fail::failed::F_INTERNAL);
 }
 
 #[test]
@@ -497,7 +497,7 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
         let fail = post::upstream_fail("https://h.example", 429, &headers);
         let seconds = fail
             .facts()
-            .find(|(key, _)| *key == busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S)
+            .find(|(key, _)| *key == busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S)
             .map(|(_, seconds)| seconds);
         assert_eq!(seconds, expected, "{value:?}");
     }
@@ -505,7 +505,7 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
-    use busbar_plugin_abi::fail::{fact, failed};
+    use busbar_plugin_sdk::fail::{fact, failed};
     let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
     let stop = || post::upstream_fail("https://h.example", 429, &after);
     // An empty prefix returns the stop's failure and the receiver's facts.
@@ -542,9 +542,9 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
 
 #[test]
 fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
-    use busbar_plugin_abi::fail::{failed, refused};
-    use busbar_plugin_abi::need::need::NeedErr;
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::{failed, refused};
+    use busbar_plugin_sdk::need::need::NeedErr;
+    use busbar_plugin_sdk::types::Status;
     for (e, status, code, diagnostic) in [
         (NeedErr::Denied, Status::REFUSED, refused::R_DENIED, 7070),
         (
@@ -574,7 +574,7 @@ fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
 
 #[test]
 fn an_open_auth_lookup_failure_preserves_the_sdk_classification() {
-    use busbar_plugin_abi::need::need::NeedErr;
+    use busbar_plugin_sdk::need::need::NeedErr;
 
     for error in [NeedErr::Absent, NeedErr::Timeout] {
         let sdk = Fail::from(error);
@@ -619,4 +619,40 @@ fn limits_map_the_1x_keys_into_core_words() {
         Ok(Some(r#"{"max_inflight":65535}"#.to_owned()))
     );
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
+}
+
+/// C-ERRORS: `docs/diagnostics.json` (the operator-facing error book) lists exactly the live numbers the
+/// plugin declares in D_ERRORS, and every row's `code` is spelled `BUSBAR-<stamp>-<NNNN>` (the stamp is the
+/// package name, which `plugin!` takes from `CARGO_PKG_NAME`).
+#[test]
+fn diagnostics_json_matches_the_declared_error_numbers() {
+    use sonic_rs::{JsonContainerTrait as _, JsonValueTrait as _};
+
+    let file: sonic_rs::Value = sonic_rs::from_slice(include_bytes!("../../docs/diagnostics.json"))
+        .expect("docs/diagnostics.json is JSON");
+    let rows = file.as_array().expect("docs/diagnostics.json is an array");
+    let mut live: Vec<u16> = Vec::new();
+    for row in rows.iter() {
+        let number = row
+            .get("number")
+            .and_then(|v| v.as_u64())
+            .expect("every row has an integer number");
+        let code = format!("BUSBAR-{}-{number:04}", env!("CARGO_PKG_NAME"));
+        assert_eq!(
+            row.get("code").and_then(|v| v.as_str()),
+            Some(code.as_str())
+        );
+        if !row
+            .get("retired")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            live.push(u16::try_from(number).expect("a declared number fits u16"));
+        }
+    }
+    assert_eq!(
+        live.as_slice(),
+        post::ERRORS,
+        "docs/diagnostics.json vs D_ERRORS"
+    );
 }
