@@ -3,7 +3,7 @@
 
 //! The sink's own logic, judged without a host: the settings grammar and its refusals, the target, the lines, the
 //! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
-//! answer) is `testing/conformance/cases.toml`, run by busbar-plugin-conformance.
+//! answer) runs from `testing/conformance/cases.toml` against the built image.
 
 use crate::config::{self, Header, Value};
 use crate::migrate;
@@ -621,38 +621,29 @@ fn limits_map_the_1x_keys_into_core_words() {
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
 }
 
-/// C-ERRORS: `docs/diagnostics.json` (the operator-facing error book) lists exactly the live numbers the
-/// plugin declares in D_ERRORS, and every row's `code` is spelled `BUSBAR-<stamp>-<NNNN>` (the stamp is the
-/// package name, which `plugin!` takes from `CARGO_PKG_NAME`).
+/// C-ERRORS: `docs/diagnostics.json` states every declared error number under this plugin's stamp name, and no
+/// live number the plugin does not declare (a retired number is the file's alone).
 #[test]
 fn diagnostics_json_matches_the_declared_error_numbers() {
-    use sonic_rs::{JsonContainerTrait as _, JsonValueTrait as _};
-
-    let file: sonic_rs::Value = sonic_rs::from_slice(include_bytes!("../../docs/diagnostics.json"))
-        .expect("docs/diagnostics.json is JSON");
-    let rows = file.as_array().expect("docs/diagnostics.json is an array");
-    let mut live: Vec<u16> = Vec::new();
-    for row in rows.iter() {
-        let number = row
+    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    let file =
+        json::parse_typed(include_bytes!("../../docs/diagnostics.json")).expect("the file is JSON");
+    let mut live = Vec::new();
+    for entry in file.as_array().expect("the file is an array").iter() {
+        let number = entry
             .get("number")
-            .and_then(|v| v.as_u64())
-            .expect("every row has an integer number");
-        let code = format!("BUSBAR-{}-{number:04}", env!("CARGO_PKG_NAME"));
+            .and_then(|n| n.as_u64())
+            .expect("a number");
+        let plugin = entry.get("plugin").and_then(|p| p.as_str());
+        assert_eq!(plugin, Some(env!("CARGO_PKG_NAME")));
+        let code = format!("BUSBAR-{}-{number}", env!("CARGO_PKG_NAME"));
         assert_eq!(
-            row.get("code").and_then(|v| v.as_str()),
+            entry.get("code").and_then(|c| c.as_str()),
             Some(code.as_str())
         );
-        if !row
-            .get("retired")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            live.push(u16::try_from(number).expect("a declared number fits u16"));
+        if entry.get("retired").and_then(|r| r.as_bool()) != Some(true) {
+            live.push(u16::try_from(number).expect("a u16"));
         }
     }
-    assert_eq!(
-        live.as_slice(),
-        post::ERRORS,
-        "docs/diagnostics.json vs D_ERRORS"
-    );
+    assert_eq!(live, post::ERRORS);
 }

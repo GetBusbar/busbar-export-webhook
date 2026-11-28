@@ -8,6 +8,7 @@
 //! Nothing here echoes the text it refused: a refusal names the field, never the value (the url and the header's
 //! value are credentials most often).
 
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, SeqAccess, Visitor};
@@ -90,7 +91,7 @@ pub enum Value {
 }
 
 // Read by hand, not through `#[serde(untagged)]`: untagged buffers the input, and the handle's number reaches the
-// buffer as a `sonic_rs::NUMBER_TOKEN` map that `u32` cannot then be read from.
+// buffer as a `json::NUMBER_TOKEN` map that `u32` cannot then be read from.
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -192,7 +193,7 @@ pub struct Parsed {
 const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
-    let bag: Bag = sonic_rs::from_slice(bytes).map_err(|_| NOT_SETTINGS)?;
+    let bag: Bag = json::parse(bytes).map_err(|_| NOT_SETTINGS)?;
     let pair = matches!(bag.auth_header, Some(HeaderIn::Pair(..)));
     let header = bag.auth_header.map(|h| match h {
         HeaderIn::Object(h) => h,
@@ -226,14 +227,14 @@ struct Canonical<'a> {
 }
 
 /// In custody: an older bag's URL userinfo and its 1.x literal header value are credentials.
-pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, sonic_rs::Error> {
+pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, json::Error> {
     let bag = Canonical {
         url,
         auth_header: header,
     };
-    let mut json = SecureVec::new();
-    sonic_rs::to_writer_io(&mut json, &bag)?;
-    Ok(json)
+    let mut out = SecureVec::new();
+    json::to_writer(&mut out, &bag)?;
+    Ok(out)
 }
 
 /// Framing and connection fields that the connector owns or prohibits.

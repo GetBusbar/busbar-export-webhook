@@ -60,7 +60,8 @@ large_futures = "deny"
 
 [workspace.dependencies]
 # The plugin SDK at core dev, the `.busbar-ref` revision.
-busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67", version = "=1.6.0-rc.2", features = ["json"] }
+busbar-plugin-sdk = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67", version = "=1.6.0-rc.2", features = ["json", "codec"] }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "9407440ff0ebce8233c64241cf0f4b31c4c52f67" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
