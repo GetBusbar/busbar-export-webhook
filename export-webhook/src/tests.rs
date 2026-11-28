@@ -365,8 +365,8 @@ fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
         state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
     }
     let mut digest = [0; 32];
-    for (chunk, word) in digest.chunks_exact_mut(8).zip(state) {
-        chunk.copy_from_slice(&word.to_be_bytes());
+    for (chunk, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(state) {
+        *chunk = word.to_be_bytes();
     }
     digest
 }

@@ -99,10 +99,7 @@ fn append_decoded(pair: &mut SecureVec, text: &str, username: bool) -> Result<()
 /// Raw tab, CR or LF in an authority holding userinfo: the URL parser would silently drop them.
 fn dropped_control_in_userinfo(text: &str) -> bool {
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let authority = rest
-        .split(|c| matches!(c, '/' | '\\' | '?' | '#'))
-        .next()
-        .unwrap_or_default();
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 
