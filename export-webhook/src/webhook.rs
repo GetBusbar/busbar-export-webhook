@@ -3,15 +3,15 @@
 
 //! The instance: `open` (with its own conversion), `check`, `describe` and `deliver`.
 
-use busbar_plugin_abi::export::{self, Export};
-use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
-use busbar_plugin_abi::need::{egress, ChainBytes, SecretHandle, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Full, Out, Reply};
-use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::export::{self, Export};
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::host::{level, Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::need::need::{self as step, Fetch, NeedErr};
+use busbar_plugin_sdk::need::{egress, ChainBytes, SecretHandle, TrustHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Full, Out, Reply};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::types::Status;
 use std::sync::{Mutex, PoisonError};
 
 use crate::config::{self, Header, Parsed, SecretText, Value};
@@ -160,7 +160,7 @@ impl Open for Webhook {
         d.methods(export::M_DELIVER)
             .schema(SCHEMA)
             .ref_path("/url")
-            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url")
+            .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url")
             .secret_path("/auth_header/value")
             .secret_path("/auth_header/1")
             .errors(post::ERRORS)

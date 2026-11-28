@@ -1,0 +1,209 @@
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[image]
+former_names = ["request-log-webhook"]
+
+[describe]
+name = "busbar-export-webhook"
+
+# Former tests/conformance.rs. The operator's form: a secret reference at the header's value.
+[[export]]
+name = "the export suite runs clean"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+
+[export.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+fetch = [{ method = "POST", url = "https://hooks.example/ingest?k=1", status = 200, body = "" }]
+
+# ---- migrate: the 1.x bags, through open and Open::settled ----
+
+[[migrate]]
+name = "a current bag settles nothing"
+bag = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+expect = { settled = {} }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a 1.x bag reports its numeric limits to core"
+bag = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}},"delivery_timeout_secs":2,"max_inflight_deliveries":64}'
+expect = { settled = { config = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}}}', core_cfg = [{ section = 4, name = "", value = '{"timeout_ms":2000,"max_inflight":64}' }] } }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "an explicit null legacy timeout is removed without setting core limits"
+bag = '{"url":"https://hooks.example/","delivery_timeout_secs":null}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "an explicit null legacy in-flight bound is removed without setting core limits"
+bag = '{"url":"https://hooks.example/","max_inflight_deliveries":null}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "a zero legacy in-flight bound is reported as one"
+bag = '{"url":"https://hooks.example/","max_inflight_deliveries":0}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}', core_cfg = [{ section = 4, name = "", value = '{"max_inflight":1}' }] } }
+
+[[migrate]]
+name = "the header pair and its literal are converted and lifted"
+bag = '{"url":"https://hooks.example/","auth_header":["X-Key","tok"],"delivery_timeout_secs":3}'
+expect = { settled = { config = '{"url":"https://hooks.example/","auth_header":{"name":"X-Key","value":"tok"}}', core_cfg = [{ section = 4, name = "", value = '{"timeout_ms":3000}' }, { section = 7, name = "", value = '"/auth_header/value"' }] } }
+
+[[migrate]]
+name = "a 1.x header that cannot be sent is left out"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}', core_cfg = [{ section = 4, name = "", value = '{"max_inflight":8}' }] } }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a legacy object literal can be omitted without other legacy fields"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Bad Name","value":"demo"}}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "a current bag with an unbuildable header is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}}}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a null legacy limit keeps current header validation"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":null}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a timeout core would refuse is refused with its key named"
+bag = '{"url":"https://hooks.example/","delivery_timeout_secs":3600}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "a legacy header colliding with the generated idempotency key is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"IDEMPOTENCY-KEY","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a legacy reserved core metadata header is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Busbar-Sealed-Fields","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+# ---- open / check ----
+
+[[open]]
+name = "a failed open auth lookup names the field and preserves the refusal"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+call = "both"
+expect = "config"
+code = "R_DENIED"
+text = "could not resolve settings.auth_header.value (core refused the step)"
+
+[[open]]
+name = "a current bag with an unusable resolved header value is refused"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header cannot be sent as an HTTP header"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = { hex = "42 65 61 72 65 72 20 66 69 78 74 75 72 65 7f" } }]
+
+[[open]]
+name = "a header colliding with Content-Type is refused before resolving secrets"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"Content-Type","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "userinfo colliding with a configured Authorization header is refused before resolving secrets"
+settings = '{"url":"https://user@hooks.example/","auth_header":{"name":"Authorization","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "Busbar-Sealed-Fields is reserved for core"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"Busbar-Sealed-Fields","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header.name is reserved for core"
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "BUSBAR-SEALED-QUERY is reserved for core"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"BUSBAR-SEALED-QUERY","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header.name is reserved for core"
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+# ---- former tests/url_credential.rs: a userinfo Basic cannot carry as written is refused at check and open ----
+
+[[open]]
+name = "url credential refused: username is not UTF-8"
+settings = '{"url":"https://canary%FFuser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+
+[[open]]
+name = "url credential refused: password is not UTF-8"
+settings = '{"url":"https://canaryuser:canarypw%FF@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+
+[[open]]
+name = "url credential refused: username holds a colon"
+settings = '{"url":"https://canary%3Auser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+
+[[open]]
+name = "url credential refused: username holds a control character"
+settings = '{"url":"https://canary%0Auser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+
+[[open]]
+name = "url credential refused: password holds a control character"
+settings = '{"url":"https://canaryuser:canary%7Fpw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+
+# The control: a credential Basic can carry is accepted, so the refusals above are about the credential.
+[[open]]
+name = "a url credential Basic can carry is accepted"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest"}'
+call = "both"
+expect = "ok"

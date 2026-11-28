@@ -9,4 +9,4 @@
 pub use busbar_export_webhook::PLUGIN;
 
 #[cfg(feature = "dropped-in")]
-busbar_plugin_abi::export!(busbar_export_webhook::PLUGIN);
+busbar_plugin_sdk::export!(busbar_export_webhook::PLUGIN);

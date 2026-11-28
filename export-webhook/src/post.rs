@@ -11,11 +11,11 @@
 //! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
 //! to the suffix after a positive partial ACK.
 
-use busbar_plugin_abi::export::{self, Ack};
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::export::{self, Ack};
+use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
+use busbar_plugin_sdk::need::need::NeedErr;
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::secure::SecureVec;
 
 /// BUSBAR-7070: the host refused the target.
 const DISABLED: u16 = 7070;

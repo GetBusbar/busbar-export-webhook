@@ -111,8 +111,7 @@ CI builds the cdylib in a release `--lib` step with no dev units; it exports one
 
 ## Tests
 
-CI runs `cargo test --workspace --locked`. The tests run through the SDK's safe test host
-(`busbar-plugin-test`): the export suite, `migrate` and C-ERRORS. The repo has no `unsafe`.
+CI runs `cargo test --workspace --locked`. The unit tests include the `docs/diagnostics.json` check (C-ERRORS). The export suite, `migrate` and open cases are data in `testing/conformance/cases.toml`, run in CI by `busbar-plugin-conformance` against the built image. The repo has no `unsafe`.
 
 ## License
 

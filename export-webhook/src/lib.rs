@@ -40,7 +40,7 @@ mod webhook;
 pub use post::ERRORS;
 pub use webhook::Webhook;
 
-busbar_plugin_abi::plugin!(Export, Webhook, former_names: "request-log-webhook");
+busbar_plugin_sdk::plugin!(Export, Webhook, former_names: "request-log-webhook");
 
 #[cfg(test)]
 mod tests;

@@ -10,9 +10,9 @@
 //! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
 //! with a handle) needs no rewrite.
 
-use busbar_plugin_abi::export::{self, CustodyRec, CUSTODY_ACCEPTED};
-use busbar_plugin_abi::records::{core_cfg, settled, Full, Out, Writer};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::export::{self, CustodyRec, CUSTODY_ACCEPTED};
+use busbar_plugin_sdk::records::{core_cfg, settled, Full, Out, Writer};
+use busbar_plugin_sdk::secure::SecureVec;
 
 use crate::config::Parsed;
 
