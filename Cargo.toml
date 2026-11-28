@@ -32,7 +32,7 @@ edition = "2021"
 rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
-repository = "https://github.com/GetBusbar/busbar.git-export-webhook"
+repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
 # SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a test-only feature.
 [workspace.metadata.busbar]
