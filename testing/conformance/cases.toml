@@ -6,6 +6,7 @@ former_names = ["request-log-webhook"]
 
 [describe]
 name = "busbar-export-webhook"
+schema = true
 
 # Former tests/conformance.rs. The operator's form: a secret reference at the header's value.
 [[export]]
@@ -207,3 +208,20 @@ name = "a url credential Basic can carry is accepted"
 settings = '{"url":"https://user:p%40ss@hooks.example/ingest"}'
 call = "both"
 expect = "ok"
+
+[[open]]
+name = "the operator's form opens"
+settings = { url = "https://hooks.example/ingest?k=1", auth_header = { name = "Authorization", value = { env = "WEBHOOK_AUTHORIZATION" } } }
+expect = "ok"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+
+[[open]]
+name = "an unbuildable header (Host) is refused"
+settings = { url = "https://hooks.example/", auth_header = { name = "Host", value = { env = "W" } } }
+expect = "config"
+code = "R_CONFIG"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+

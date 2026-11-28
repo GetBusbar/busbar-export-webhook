@@ -11,7 +11,7 @@ First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (modu
 
 ## What it is for
 
-`busbar-export-webhook` is a `kind: export` busbar plugin on the MIN-3 interface (`busbar-plugin-abi`). It POSTs
+`busbar-export-webhook` is a `kind: export` busbar plugin on the plugin sdk (`busbar-plugin-sdk`). It POSTs
 each request-log line (the `logs` stream), as the compact JSON line it is, to the operator's URL through the host's
 FETCH step. Busbar's core owns batching, delivery identity, retry scheduling, per-delivery deadlines,
 queue admission, egress and TLS policy, and secret custody. Status-only FETCH returns the response
@@ -111,7 +111,10 @@ CI builds the cdylib in a release `--lib` step with no dev units; it exports one
 
 ## Tests
 
-CI runs `cargo test --workspace --locked`. The unit tests include the `docs/diagnostics.json` check (C-ERRORS). The export suite, `migrate` and open cases are data in `testing/conformance/cases.toml`, run in CI by `busbar-plugin-conformance` against the built image. The repo has no `unsafe`.
+CI runs the unit tests (`export-webhook/src/tests.rs`: the settings grammar and its refusals, the target, the
+lines, the verdict table, the answer and C-ERRORS) and `testing/conformance/cases.toml`, which
+`busbar-plugin-conformance` runs against the built release image through the real loader: the export suite,
+the migration cases and the settings, header and credential refusals. The repo has no `unsafe`.
 
 ## License
 
