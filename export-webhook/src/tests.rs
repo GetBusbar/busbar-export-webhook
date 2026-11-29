@@ -9,10 +9,9 @@ use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target;
-use busbar_plugin_sdk::export::{self, Ack};
 use busbar_plugin_sdk::fail::Fail;
-use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::export::Lines;
 
 fn parsed(bag: &str) -> config::Parsed {
     config::parse(bag.as_bytes()).unwrap_or_else(|e| panic!("{e}"))
@@ -270,12 +269,9 @@ fn records(lines: &[&[u8]]) -> Vec<u8> {
 
 /// Every record's body, read in place.
 fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
-    let (mut at, mut all) = (0, Vec::new());
-    while let Some((body, next)) = post::line_at(batch, at)? {
-        all.push(body);
-        at = next;
-    }
-    Ok(all)
+    Lines::new(batch)
+        .map(|line| line.map_err(post::bad_line))
+        .collect()
 }
 
 /// The `Idempotency-Key` of line `i`, as `deliver` builds it.
@@ -303,7 +299,7 @@ fn a_newline_inside_a_record_is_not_a_line_break() {
 fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     use busbar_plugin_sdk::fail::refused;
     let refusal = |batch: &[u8]| {
-        let fail = post::check(batch, 2).expect_err("refused");
+        let fail = post::check(Lines::new(batch), 2).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID);
         fail.text().to_owned()
     };
@@ -313,7 +309,7 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     let mut batch = records(&[b"one", b"two"]);
     batch.truncate(batch.len() - 1);
     assert!(refusal(&batch).ends_with("its records do not frame"));
-    assert!(post::check(&records(&[b"one", b"two"]), 2).is_ok());
+    assert!(post::check(Lines::new(&records(&[b"one", b"two"])), 2).is_ok());
 }
 
 /// export 4.0: `deliver` states its line count, and a batch that holds another number is refused whole.
@@ -322,15 +318,15 @@ fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
     use busbar_plugin_sdk::fail::refused;
     let batch = records(&[b"one", b"two"]);
     for stated in [0, 1, 3, u32::MAX] {
-        let fail = post::check(&batch, stated).expect_err("refused");
+        let fail = post::check(Lines::new(&batch), stated).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID, "{stated}");
         assert_eq!(
             fail.text(),
             format!("core stated {stated} lines for a delivered batch that holds 2")
         );
     }
-    assert!(post::check(&[], 0).is_ok());
-    assert!(post::check(&[], 1).is_err());
+    assert!(post::check(Lines::new(&[]), 0).is_ok());
+    assert!(post::check(Lines::new(&[]), 1).is_err());
 }
 
 /// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
@@ -523,21 +519,7 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     );
     // After a partial delivery the failure is never built.
     let partial = post::stopped(3, || panic!("a partial ACK needs no failure"));
-    // A taken prefix or an empty completed batch answers with exactly one ACK record.
-    for (accepted, reply) in [(3u32, partial), (0, post::ack(0))] {
-        let reply = reply.expect("an ACK reply");
-        let mut records = Records::new(reply.as_bytes());
-        let record = records
-            .next_rec()
-            .expect("one reply record")
-            .expect("valid framing");
-        assert_eq!(record.tag, export::tag::ACK);
-        assert_eq!(
-            record.pod::<Ack>().expect("an ACK body").accepted,
-            u64::from(accepted)
-        );
-        assert!(records.next_rec().is_none(), "only the ACK is returned");
-    }
+    assert_eq!(partial.expect("a taken prefix"), 3);
 }
 
 #[test]

@@ -10,9 +10,8 @@
 //! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
 //! with a handle) needs no rewrite.
 
-use busbar_plugin_sdk::export::{self, CustodyRec, CUSTODY_ACCEPTED};
-use busbar_plugin_sdk::records::{core_cfg, settled, Full, Out, Writer};
-use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::export::{Custody, ExportSettled};
+use busbar_plugin_sdk::typed::{CoreSection, Full, SecureVec, Settled as Out};
 
 use crate::config::Parsed;
 
@@ -59,22 +58,16 @@ pub struct Settled {
 impl Settled {
     /// CONFIG, CORE_CFG(LIMITS), CORE_CFG(LIFT), then (an export instance) its custody ceiling last: a 2xx from
     /// the receiver is ACCEPTED, the highest level this sink reaches whatever its settings.
-    pub fn write(&self, w: &mut Out<'_>) -> Result<(), Full> {
+    pub fn write(&self, w: &mut Out<'_, '_>) -> Result<(), Full> {
         if let Some(bag) = &self.config {
-            settled::config(w, bag)?;
+            w.config(bag)?;
             if let Some(limits) = &self.limits {
-                settled::core_cfg(w, core_cfg::LIMITS, "", limits.as_bytes())?;
+                w.core(CoreSection::Limits, "", limits.as_bytes())?;
             }
             if self.lift {
-                settled::core_cfg(w, core_cfg::LIFT, "", LIFT_POINTER.as_bytes())?;
+                w.core(CoreSection::Lift, "", LIFT_POINTER.as_bytes())?;
             }
         }
-        w.put_pod(
-            export::tag::CUSTODY,
-            &CustodyRec {
-                level: CUSTODY_ACCEPTED,
-                recheck_s: 0,
-            },
-        )
+        w.custody(Custody::Accepted, 0)
     }
 }
