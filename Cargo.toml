@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# RENDERED by `busbar-release plugin heal`, in part: only the block between the BEGIN and END RENDERED
-# markers in [patch.crates-io], and core's git URL. That block contains the rows this Cargo.lock reaches
-# from core's root [patch.crates-io] at the commit named in the BEGIN marker. Core's crates are named
-# https://github.com/GetBusbar/busbar.git (CI fetches them from the forge). Heal overwrites hand edits to
-# generated content. Everything else in this file is this repository's own.
+# RENDERED by `busbar-release plugin heal`, in part: the busbar-plugin-sdk row and the block between the BEGIN
+# and END RENDERED markers in [patch.crates-io]. The row names the engine on the forge at the `.busbar-ref`
+# revision: by that commit (rev, the default) or, with `heal --sdk-tag`, by its sdk-v tag; version = the sdk's
+# version there. The block is core's root [patch.crates-io] at that revision, the rows this Cargo.lock reaches,
+# only while the sdk's json or memio feature is on (a patch applies only at the consuming root). Heal rewrites
+# both, so a hand edit is overwritten. Everything else in this file is this repository's own.
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: export` plugin
@@ -161,7 +162,7 @@ sonic-number = "=0.1.3"
 ulid = "1"
 
 [patch.crates-io]
-# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar d46b4f7af654cb8d290fe43d32c6b074d0599f18 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 69aacfb1e895eafc855feca1cff3d3044279b8a2 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
