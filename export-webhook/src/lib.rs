@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! **`busbar-export-webhook`**: the request-log WEBHOOK sink as a `kind: export` plugin on the MIN-3 interface
-//! (`busbar-plugin-abi`): `export.<name>.module: request-log-webhook`. One header, [`PLUGIN`], linked into the
+//! **`busbar-export-webhook`**: the request-log WEBHOOK sink as a `kind: export` plugin on the typed export trait: `export.<name>.module: request-log-webhook`. One header, [`PLUGIN`], linked into the
 //! binary as a compiled-in row or exported by the sibling `busbar-export-webhook-plugin` cdylib as its one symbol.
 //!
 //! Core owns batching, delivery identity, retries and backoff, per-delivery deadlines, queue admission, egress
@@ -40,7 +39,7 @@ mod webhook;
 pub use post::ERRORS;
 pub use webhook::Webhook;
 
-busbar_plugin_sdk::plugin!(Export, Webhook, former_names: "request-log-webhook");
+busbar_plugin_sdk::typed_plugin!(Export, Webhook, former_names: "request-log-webhook");
 
 #[cfg(test)]
 mod tests;
