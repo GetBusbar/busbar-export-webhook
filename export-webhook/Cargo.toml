@@ -27,3 +27,7 @@ itoa = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
+busbar-plugin-sdk = { workspace = true, features = ["host"] }
