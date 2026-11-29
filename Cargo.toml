@@ -36,7 +36,7 @@ repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
 # SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a test-only feature.
 [workspace.metadata.busbar]
-test-only-features = []
+test-only-features = ["busbar-export-webhook/golden"]
 
 # The ONE fleet clippy allowance (coordinator ruling (a), 2026-10-19): every plugin-built ABI literal
 # spreads `..Type::ZERO` (the zero-spread guard, busbar #1207), which a literal naming every field

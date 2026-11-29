@@ -57,7 +57,7 @@ fn scripted(steps: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
 
 #[test]
 fn the_wire_is_the_recorded_golden() {
-    let plugin = &busbar_export_webhook::PLUGIN;
+    let plugin = &busbar_export_webhook_plugin::PLUGIN;
     let lines: [&[u8]; 3] = [br#"{"a":1}"#, b"", br#"{"b":"two"}"#];
     let delivers = [
         Deliver {
