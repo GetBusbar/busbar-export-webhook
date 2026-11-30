@@ -6,18 +6,15 @@
 //! answer byte for byte, one line per crossing: `<label> <status> <hex>`. Equal transcripts are identical wire bytes.
 //! NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded.
 
-#![allow(dead_code)]
-
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
-use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Started};
+use busbar_plugin_sdk::ffi::host::{ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started};
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Kind, LinkedPlugin};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::records::{tag, Reply, Writer};
-use busbar_plugin_sdk::secret as wire;
 use busbar_plugin_sdk::types::{Bytes, Call, Status};
 
 /// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
@@ -54,95 +51,6 @@ fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status)
     }
     log.push('\n');
     bytes
-}
-
-/// A secret image's transcript: describe; check, then open, with `settings`; resolve each of `refs` (a reference's
-/// settings JSON, sent as core sends it: one CONFIG record), answering each NEED step with `answer(need records)`.
-pub fn secret(
-    plugin: &'static LinkedPlugin,
-    settings: &[u8],
-    refs: &[&[u8]],
-    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
-) -> String {
-    let mut log = String::new();
-    let image = Admitted::linked(plugin).expect("a linked image");
-    cross(&mut log, "describe", |lease| image.describe(&HOST, lease));
-    let open = |label: &str, flags, log: &mut String, answer: &mut dyn FnMut(&[u8]) -> Vec<u8>| {
-        let (mut inst, mut chain) = (None, None);
-        let mut need = cross(log, label, |lease| {
-            match image.open::<wire::Marker>(&HOST, settings.to_vec(), flags, lease) {
-                OpenAnswer::Done(status, opened) => {
-                    inst = opened;
-                    status
-                }
-                OpenAnswer::Chain(c) => {
-                    chain = Some(c);
-                    Status::NEED
-                }
-            }
-        });
-        for step in 1..=16 {
-            let Some(c) = chain.as_mut() else { break };
-            let results = answer(&need);
-            let mut done = false;
-            need = cross(log, &format!("{label}.{step}"), |lease| {
-                match c.resume(results, lease) {
-                    Resumed::Need => Status::NEED,
-                    Resumed::Done(status, opened) => {
-                        done = true;
-                        inst = opened;
-                        status
-                    }
-                }
-            });
-            if done {
-                chain = None;
-            }
-        }
-        inst
-    };
-    open("check", OPEN_DRY_RUN, &mut log, &mut answer);
-    let inst = open("open", 0, &mut log, &mut answer);
-    let Some(inst) = inst else { return log };
-    for (n, reference) in refs.iter().enumerate() {
-        let mut request = Reply::new();
-        request
-            .put(tag::CONFIG, reference)
-            .expect("a reference record");
-        let mut bufs = ChainBufs::new();
-        let at = bufs.push(request.as_bytes().to_vec());
-        let mut chain = None;
-        let mut need = cross(&mut log, &format!("resolve.{n}"), |lease| {
-            let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
-                wire::pack::resolve(0, b.get(at), |c| f(c))
-            };
-            match inst.start(wire::slot::resolve, bufs, pack, lease) {
-                Started::Done(status) => status,
-                Started::Need(c) => {
-                    chain = Some(c);
-                    Status::NEED
-                }
-            }
-        });
-        for step in 1..=16 {
-            let Some(c) = chain.as_mut() else { break };
-            let results = answer(&need);
-            let mut done = false;
-            need = cross(&mut log, &format!("resolve.{n}.{step}"), |lease| {
-                match c.resume(results, lease) {
-                    Resumed::Need => Status::NEED,
-                    Resumed::Done(status, _) => {
-                        done = true;
-                        status
-                    }
-                }
-            });
-            if done {
-                chain = None;
-            }
-        }
-    }
-    log
 }
 
 /// One NEED_RES record as core's need router writes it: `op`, `status`, `a`, data0, then data1's header pairs (a
@@ -267,44 +175,6 @@ fn chain<K: Kind>(
             chain = None;
         }
     }
-}
-
-/// A hook image's transcript: describe; check, then open, with `settings`; then each `(point, view)` of `calls`
-/// through `on` and through `on_io` (whichever the image serves, the other answers its refusal), answering each NEED
-/// step of `on_io` with `answer(need records)`.
-pub fn hook(
-    plugin: &'static LinkedPlugin,
-    settings: &[u8],
-    calls: &[(u32, &[u8])],
-    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
-) -> String {
-    use busbar_plugin_sdk::hook as kind;
-    let mut log = String::new();
-    let Some(inst) = admit::<kind::Marker>(&mut log, plugin, settings, &mut answer) else {
-        return log;
-    };
-    for (n, &(point, view)) in calls.iter().enumerate() {
-        cross(&mut log, &format!("on.{n}"), |lease| {
-            kind::pack::on(0, point, Bytes::new(view), |c| {
-                inst.call(kind::slot::on, c, lease)
-            })
-        });
-        let mut bufs = ChainBufs::new();
-        let at = bufs.push(view.to_vec());
-        let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
-            kind::pack::on_io(0, point, b.get(at), |c| f(c))
-        };
-        chain(
-            &mut log,
-            &format!("on_io.{n}"),
-            &inst,
-            kind::slot::on_io,
-            bufs,
-            pack,
-            &mut answer,
-        );
-    }
-    log
 }
 
 /// One deliver core makes: stream, delivery id, attempt, and the batch's lines (sent as one TEXT record each, the
