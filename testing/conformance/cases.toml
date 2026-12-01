@@ -101,10 +101,13 @@ secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
 
 # ---- open / check ----
 
+# This case and the next are open-only: the check (DRY_RUN) never resolves a secret. Core runs it with DeniedNeeds
+# and the D_SECRET_PATH positions bound as handles (plugin-loader/src/chains.rs:54 "DRY_RUN never receives a serving
+# capability or performs I/O", :1795-1815), so only the open sees the lookup and the resolved value.
 [[open]]
 name = "a failed open auth lookup names the field and preserves the refusal"
 settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
-call = "both"
+call = "open"
 expect = "config"
 code = "R_DENIED"
 text = "could not resolve settings.auth_header.value (core refused the step)"
@@ -112,7 +115,7 @@ text = "could not resolve settings.auth_header.value (core refused the step)"
 [[open]]
 name = "a current bag with an unusable resolved header value is refused"
 settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
-call = "both"
+call = "open"
 expect = "config"
 code = "R_CONFIG"
 text = "settings.auth_header cannot be sent as an HTTP header"
@@ -467,18 +470,24 @@ expect = { acked = 1 }
 [deliver.observe]
 seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
 
+# A case parks one FETCH, used once (busbar-plugin-test/src/fake_needs/parked_fetch.rs:49 "parked FETCH gate was
+# already used"; CASES-FORMAT.md "park": "that FETCH, after any scripted ones for the same method and URL, never
+# answers"), so the first attempt is answered (a retryable 429) and only the resend is cancelled at the park.
 [[deliver]]
 name = "resending the same set keeps the first line key"
 settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
 [deliver.needs]
 secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 429, headers = [["date", "Wed, 21 Oct 2026 07:28:00 GMT"], ["retry-after", "30"]] },
+]
 park = { method = "POST", url = "https://hooks.example/ingest?k=1" }
 [[deliver.steps]]
 stream = 1
 delivery = 41
 attempt = 1
 lines = ['{"n":1}', '{"n":2}']
-expect = "cancelled"
+expect = { failed = "F_UPSTREAM" }
 [[deliver.steps]]
 stream = 1
 delivery = 41
@@ -539,10 +548,15 @@ url = "https://hooks.example/ingest?k=1"
 headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-000000000000002a-0"]]
 body = '{"n":2}'
 
+# Core never opens a 1.x literal at a D_SECRET_PATH: its binder refuses it ("... is not a secret reference",
+# plugin-loader/src/chains.rs:938-939). The pair is converted first (the migrate case "the header pair and its literal
+# are converted and lifted") and core lifts the literal into custody, handing later opens the reference
+# {"file":"secrets/lifted<pointer>"} (busbar-plugin-test/src/suites/migrate.rs:228-254). These are those settings.
 [[deliver]]
 name = "a 1.x literal header is sent as written"
-settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":["X-Api-Key","tok-123"]}'
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"file":"secrets/lifted/auth_header/value"}}}'
 [deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
 park = { method = "POST", url = "https://hooks.example/ingest?k=1" }
 [[deliver.steps]]
 stream = 1
