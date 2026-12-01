@@ -3,16 +3,15 @@
 
 //! The sink's own logic, judged without a host: the settings grammar and its refusals, the target, the lines, the
 //! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
-//! answer) runs through the SDK's safe test host in `tests/`.
+//! answer) runs from `testing/conformance/cases.toml` against the built image.
 
 use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
 use crate::target;
-use busbar_plugin_abi::export::{self, Ack};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::export::Lines;
 
 fn parsed(bag: &str) -> config::Parsed {
     config::parse(bag.as_bytes()).unwrap_or_else(|e| panic!("{e}"))
@@ -270,12 +269,9 @@ fn records(lines: &[&[u8]]) -> Vec<u8> {
 
 /// Every record's body, read in place.
 fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
-    let (mut at, mut all) = (0, Vec::new());
-    while let Some((body, next)) = post::line_at(batch, at)? {
-        all.push(body);
-        at = next;
-    }
-    Ok(all)
+    Lines::new(batch)
+        .map(|line| line.map_err(post::bad_line))
+        .collect()
 }
 
 /// The `Idempotency-Key` of line `i`, as `deliver` builds it.
@@ -301,9 +297,9 @@ fn a_newline_inside_a_record_is_not_a_line_break() {
 
 #[test]
 fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
-    use busbar_plugin_abi::fail::refused;
+    use busbar_plugin_sdk::fail::refused;
     let refusal = |batch: &[u8]| {
-        let fail = post::check(batch, 2).expect_err("refused");
+        let fail = post::check(Lines::new(batch), 2).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID);
         fail.text().to_owned()
     };
@@ -313,24 +309,24 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     let mut batch = records(&[b"one", b"two"]);
     batch.truncate(batch.len() - 1);
     assert!(refusal(&batch).ends_with("its records do not frame"));
-    assert!(post::check(&records(&[b"one", b"two"]), 2).is_ok());
+    assert!(post::check(Lines::new(&records(&[b"one", b"two"])), 2).is_ok());
 }
 
 /// export 4.0: `deliver` states its line count, and a batch that holds another number is refused whole.
 #[test]
 fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
-    use busbar_plugin_abi::fail::refused;
+    use busbar_plugin_sdk::fail::refused;
     let batch = records(&[b"one", b"two"]);
     for stated in [0, 1, 3, u32::MAX] {
-        let fail = post::check(&batch, stated).expect_err("refused");
+        let fail = post::check(Lines::new(&batch), stated).expect_err("refused");
         assert_eq!(fail.code(), refused::R_INVALID, "{stated}");
         assert_eq!(
             fail.text(),
             format!("core stated {stated} lines for a delivered batch that holds 2")
         );
     }
-    assert!(post::check(&[], 0).is_ok());
-    assert!(post::check(&[], 1).is_err());
+    assert!(post::check(Lines::new(&[]), 0).is_ok());
+    assert!(post::check(Lines::new(&[]), 1).is_err());
 }
 
 /// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
@@ -365,8 +361,8 @@ fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
         state[(lane + 1) % 4] ^= state[lane].rotate_left(29);
     }
     let mut digest = [0; 32];
-    for (chunk, word) in digest.chunks_exact_mut(8).zip(state) {
-        chunk.copy_from_slice(&word.to_be_bytes());
+    for (chunk, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(state) {
+        *chunk = word.to_be_bytes();
     }
     digest
 }
@@ -440,7 +436,7 @@ fn the_key_does_not_carry_the_deployment_id() {
 /// sends nothing; it never falls back to the bare delivery.
 #[test]
 fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
-    use busbar_plugin_abi::fail::{fact, failed};
+    use busbar_plugin_sdk::fail::{fact, failed};
     let Err(fail) = post::prefix_for(None, |_, _| panic!("no MAC without an id"), URL_1) else {
         panic!("no prefix without a deployment id");
     };
@@ -457,7 +453,7 @@ fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
 fn a_failed_mac_never_sends_an_unscoped_key() {
     let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
         .expect_err("no prefix without a MAC");
-    assert_eq!(fail.code(), busbar_plugin_abi::fail::failed::F_INTERNAL);
+    assert_eq!(fail.code(), busbar_plugin_sdk::fail::failed::F_INTERNAL);
 }
 
 #[test]
@@ -497,7 +493,7 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
         let fail = post::upstream_fail("https://h.example", 429, &headers);
         let seconds = fail
             .facts()
-            .find(|(key, _)| *key == busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S)
+            .find(|(key, _)| *key == busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S)
             .map(|(_, seconds)| seconds);
         assert_eq!(seconds, expected, "{value:?}");
     }
@@ -505,7 +501,7 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
 
 #[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
-    use busbar_plugin_abi::fail::{fact, failed};
+    use busbar_plugin_sdk::fail::{fact, failed};
     let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
     let stop = || post::upstream_fail("https://h.example", 429, &after);
     // An empty prefix returns the stop's failure and the receiver's facts.
@@ -523,28 +519,14 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     );
     // After a partial delivery the failure is never built.
     let partial = post::stopped(3, || panic!("a partial ACK needs no failure"));
-    // A taken prefix or an empty completed batch answers with exactly one ACK record.
-    for (accepted, reply) in [(3u32, partial), (0, post::ack(0))] {
-        let reply = reply.expect("an ACK reply");
-        let mut records = Records::new(reply.as_bytes());
-        let record = records
-            .next_rec()
-            .expect("one reply record")
-            .expect("valid framing");
-        assert_eq!(record.tag, export::tag::ACK);
-        assert_eq!(
-            record.pod::<Ack>().expect("an ACK body").accepted,
-            u64::from(accepted)
-        );
-        assert!(records.next_rec().is_none(), "only the ACK is returned");
-    }
+    assert_eq!(partial.expect("a taken prefix"), 3);
 }
 
 #[test]
 fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
-    use busbar_plugin_abi::fail::{failed, refused};
-    use busbar_plugin_abi::need::need::NeedErr;
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::{failed, refused};
+    use busbar_plugin_sdk::need::need::NeedErr;
+    use busbar_plugin_sdk::types::Status;
     for (e, status, code, diagnostic) in [
         (NeedErr::Denied, Status::REFUSED, refused::R_DENIED, 7070),
         (
@@ -574,7 +556,7 @@ fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
 
 #[test]
 fn an_open_auth_lookup_failure_preserves_the_sdk_classification() {
-    use busbar_plugin_abi::need::need::NeedErr;
+    use busbar_plugin_sdk::need::need::NeedErr;
 
     for error in [NeedErr::Absent, NeedErr::Timeout] {
         let sdk = Fail::from(error);
@@ -619,4 +601,31 @@ fn limits_map_the_1x_keys_into_core_words() {
         Ok(Some(r#"{"max_inflight":65535}"#.to_owned()))
     );
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
+}
+
+/// C-ERRORS: `docs/diagnostics.json` states every declared error number under this plugin's stamp name, and no
+/// live number the plugin does not declare (a retired number is the file's alone).
+#[test]
+fn diagnostics_json_matches_the_declared_error_numbers() {
+    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    let file =
+        json::parse_typed(include_bytes!("../../docs/diagnostics.json")).expect("the file is JSON");
+    let mut live = Vec::new();
+    for entry in file.as_array().expect("the file is an array").iter() {
+        let number = entry
+            .get("number")
+            .and_then(|n| n.as_u64())
+            .expect("a number");
+        let plugin = entry.get("plugin").and_then(|p| p.as_str());
+        assert_eq!(plugin, Some(env!("CARGO_PKG_NAME")));
+        let code = format!("BUSBAR-{}-{number}", env!("CARGO_PKG_NAME"));
+        assert_eq!(
+            entry.get("code").and_then(|c| c.as_str()),
+            Some(code.as_str())
+        );
+        if entry.get("retired").and_then(|r| r.as_bool()) != Some(true) {
+            live.push(u16::try_from(number).expect("a u16"));
+        }
+    }
+    assert_eq!(live, post::ERRORS);
 }

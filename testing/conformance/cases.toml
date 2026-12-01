@@ -1,0 +1,601 @@
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[image]
+former_names = ["request-log-webhook"]
+deployment = "export-webhook-1"
+
+[describe]
+name = "busbar-export-webhook"
+schema = true
+
+# Former tests/conformance.rs. The operator's form: a secret reference at the header's value.
+[[export]]
+name = "the export suite runs clean"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+
+[export.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+fetch = [{ method = "POST", url = "https://hooks.example/ingest?k=1", status = 200, body = "" }]
+
+# ---- migrate: the 1.x bags, through open and Open::settled ----
+
+[[migrate]]
+name = "a current bag settles nothing"
+bag = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+expect = { settled = {} }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a 1.x bag reports its numeric limits to core"
+bag = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}},"delivery_timeout_secs":2,"max_inflight_deliveries":64}'
+expect = { settled = { config = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"W"}}}', core_cfg = [{ section = 4, name = "", value = '{"timeout_ms":2000,"max_inflight":64}' }] } }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "an explicit null legacy timeout is removed without setting core limits"
+bag = '{"url":"https://hooks.example/","delivery_timeout_secs":null}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "an explicit null legacy in-flight bound is removed without setting core limits"
+bag = '{"url":"https://hooks.example/","max_inflight_deliveries":null}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "a zero legacy in-flight bound is reported as one"
+bag = '{"url":"https://hooks.example/","max_inflight_deliveries":0}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}', core_cfg = [{ section = 4, name = "", value = '{"max_inflight":1}' }] } }
+
+[[migrate]]
+name = "the header pair and its literal are converted and lifted"
+bag = '{"url":"https://hooks.example/","auth_header":["X-Key","tok"],"delivery_timeout_secs":3}'
+expect = { settled = { config = '{"url":"https://hooks.example/","auth_header":{"name":"X-Key","value":"tok"}}', core_cfg = [{ section = 4, name = "", value = '{"timeout_ms":3000}' }, { section = 7, name = "", value = '"/auth_header/value"' }] } }
+
+[[migrate]]
+name = "a 1.x header that cannot be sent is left out"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}', core_cfg = [{ section = 4, name = "", value = '{"max_inflight":8}' }] } }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a legacy object literal can be omitted without other legacy fields"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Bad Name","value":"demo"}}'
+expect = { settled = { config = '{"url":"https://hooks.example/"}' } }
+
+[[migrate]]
+name = "a current bag with an unbuildable header is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}}}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a null legacy limit keeps current header validation"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Host","value":{"env":"W"}},"max_inflight_deliveries":null}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a timeout core would refuse is refused with its key named"
+bag = '{"url":"https://hooks.example/","delivery_timeout_secs":3600}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "a legacy header colliding with the generated idempotency key is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"IDEMPOTENCY-KEY","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[migrate]]
+name = "a legacy reserved core metadata header is refused"
+bag = '{"url":"https://hooks.example/","auth_header":{"name":"Busbar-Sealed-Fields","value":{"env":"W"}},"max_inflight_deliveries":8}'
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+# ---- open / check ----
+
+# This case and the next are open-only: the check (DRY_RUN) never resolves a secret. Core runs it with DeniedNeeds
+# and the D_SECRET_PATH positions bound as handles (plugin-loader/src/chains.rs:54 "DRY_RUN never receives a serving
+# capability or performs I/O", :1795-1815), so only the open sees the lookup and the resolved value.
+[[open]]
+name = "a failed open auth lookup names the field and preserves the refusal"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+call = "open"
+expect = "config"
+code = "R_DENIED"
+text = "could not resolve settings.auth_header.value (core refused the step)"
+
+[[open]]
+name = "a current bag with an unusable resolved header value is refused"
+settings = '{"url":"https://hooks.example/ingest?k=1","auth_header":{"name":"Authorization","value":{"env":"WEBHOOK_AUTHORIZATION"}}}'
+call = "open"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header cannot be sent as an HTTP header"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = { hex = "42 65 61 72 65 72 20 66 69 78 74 75 72 65 7f" } }]
+
+[[open]]
+name = "a header colliding with Content-Type is refused before resolving secrets"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"Content-Type","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+observe = { scrub_slots = 0 }
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "userinfo colliding with a configured Authorization header is refused before resolving secrets"
+settings = '{"url":"https://user@hooks.example/","auth_header":{"name":"Authorization","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+observe = { scrub_slots = 0 }
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "Busbar-Sealed-Fields is reserved for core"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"Busbar-Sealed-Fields","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header.name is reserved for core"
+observe = { scrub_slots = 0 }
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+[[open]]
+name = "BUSBAR-SEALED-QUERY is reserved for core"
+settings = '{"url":"https://hooks.example/","auth_header":{"name":"BUSBAR-SEALED-QUERY","value":{"env":"W"}}}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.auth_header.name is reserved for core"
+observe = { scrub_slots = 0 }
+[open.needs]
+scrubbing = true
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+# ---- former tests/url_credential.rs: a userinfo Basic cannot carry as written is refused at check and open ----
+
+[[open]]
+name = "url credential refused: username is not UTF-8"
+settings = '{"url":"https://canary%FFuser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+observe = { seen = [] }
+
+[[open]]
+name = "url credential refused: password is not UTF-8"
+settings = '{"url":"https://canaryuser:canarypw%FF@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+observe = { seen = [] }
+
+[[open]]
+name = "url credential refused: username holds a colon"
+settings = '{"url":"https://canary%3Auser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+observe = { seen = [] }
+
+[[open]]
+name = "url credential refused: username holds a control character"
+settings = '{"url":"https://canary%0Auser:canarypw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+observe = { seen = [] }
+
+[[open]]
+name = "url credential refused: password holds a control character"
+settings = '{"url":"https://canaryuser:canary%7Fpw@hooks.example/ingest"}'
+call = "both"
+expect = "config"
+code = "R_CONFIG"
+text = "settings.url"
+observe = { seen = [] }
+
+# The control: a credential Basic can carry is accepted, so the refusals above are about the credential.
+[[open]]
+name = "a url credential Basic can carry is accepted"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest"}'
+call = "both"
+expect = "ok"
+
+[[open]]
+name = "the operator's form opens"
+settings = { url = "https://hooks.example/ingest?k=1", auth_header = { name = "Authorization", value = { env = "WEBHOOK_AUTHORIZATION" } } }
+expect = "ok"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+
+[[open]]
+name = "an unbuildable header (Host) is refused"
+settings = { url = "https://hooks.example/", auth_header = { name = "Host", value = { env = "W" } } }
+expect = "config"
+code = "R_CONFIG"
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "Bearer tok-123" }]
+
+
+# ---- former tests/records.rs, deployment.rs, diagnostics.rs, conformance.rs (port, endpoint) ----
+
+[[open]]
+name = "the export port advertises only logs"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+call = "open"
+expect = "ok"
+port = { streams = 2 }
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+
+[[open]]
+name = "check declares the canonical fetch endpoint"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+call = "check"
+expect = "ok"
+observe = { endpoints = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1", flags = 196609 }] }
+[open.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+
+[[deliver]]
+name = "records without a newline post these exact requests"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"a":1}', '{"b":"two"}', '{"c":[3]}']
+expect = { acked = 3 }
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"a":1}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+body = '{"b":"two"}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+body = '{"c":[3]}'
+
+[[deliver]]
+name = "a newline inside a value does not split the record"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ["{\"msg\":\"first\nsecond\"}", "{\"msg\":\"\n\n\"}", '{"n":3}']
+expect = { acked = 3 }
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = "{\"msg\":\"first\nsecond\"}"
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+body = "{\"msg\":\"\n\n\"}"
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+body = '{"n":3}'
+
+[[deliver]]
+name = "records with newlines are accepted even with a large receiver body"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200, body = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ["{\"m\":\"a\nb\"}", "{\"m\":\"c\nd\ne\"}", '{"n":3}']
+expect = { acked = 3 }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "an empty record counts without a post and the next record keeps its index"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '', '{"n":3}']
+expect = { acked = 3 }
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"n":1}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+body = '{"n":3}'
+
+[[deliver]]
+name = "a retryable first response carries its status to core"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 429, headers = [["date", "Wed, 21 Oct 2026 07:28:00 GMT"], ["retry-after", "30"]] },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}']
+expect = { failed = "F_UPSTREAM" }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "an unavailable first fetch returns a transport failure"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}']
+expect = { failed = "F_UNAVAILABLE" }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "an unavailable fetch after success acknowledges only the prefix"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}', '{"n":3}']
+expect = { acked = 1 }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "a permanent refusal (400) of the first line is refused to core, not acknowledged"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 400 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}']
+expect = { refused = "R_DENIED" }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "a permanent refusal (403) of the first line is refused to core, not acknowledged"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 403 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}']
+expect = { refused = "R_DENIED" }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+[[deliver]]
+name = "a permanent refusal after a prefix acknowledges only the prefix"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 401 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+]
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}', '{"n":2}', '{"n":3}', '{"n":4}']
+expect = { acked = 1 }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+
+# A case parks one FETCH, used once (busbar-plugin-test/src/fake_needs/parked_fetch.rs:49 "parked FETCH gate was
+# already used"; CASES-FORMAT.md "park": "that FETCH, after any scripted ones for the same method and URL, never
+# answers"), so the first attempt is answered (a retryable 429) and only the resend is cancelled at the park.
+[[deliver]]
+name = "resending the same set keeps the first line key"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 429, headers = [["date", "Wed, 21 Oct 2026 07:28:00 GMT"], ["retry-after", "30"]] },
+]
+park = { method = "POST", url = "https://hooks.example/ingest?k=1" }
+[[deliver.steps]]
+stream = 1
+delivery = 41
+attempt = 1
+lines = ['{"n":1}', '{"n":2}']
+expect = { failed = "F_UPSTREAM" }
+[[deliver.steps]]
+stream = 1
+delivery = 41
+attempt = 2
+lines = ['{"n":1}', '{"n":2}']
+expect = "cancelled"
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"n":1}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"n":1}'
+
+[[deliver]]
+name = "the suffix after a partial ack uses its new delivery id"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"env":"WEBHOOK_KEY"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+fetch = [
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 200 },
+  { method = "POST", url = "https://hooks.example/ingest?k=1", status = 429 },
+]
+park = { method = "POST", url = "https://hooks.example/ingest?k=1" }
+[[deliver.steps]]
+stream = 1
+delivery = 41
+attempt = 1
+lines = ['{"n":1}', '{"n":2}']
+expect = { acked = 1 }
+[[deliver.steps]]
+stream = 1
+delivery = 42
+attempt = 2
+lines = ['{"n":2}']
+expect = "cancelled"
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"n":1}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+body = '{"n":2}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-000000000000002a-0"]]
+body = '{"n":2}'
+
+# Core never opens a 1.x literal at a D_SECRET_PATH: its binder refuses it ("... is not a secret reference",
+# plugin-loader/src/chains.rs:938-939). The pair is converted first (the migrate case "the header pair and its literal
+# are converted and lifted") and core lifts the literal into custody, handing later opens the reference
+# {"file":"secrets/lifted<pointer>"} (busbar-plugin-test/src/suites/migrate.rs:228-254). These are those settings.
+[[deliver]]
+name = "a 1.x literal header is sent as written"
+settings = '{"url":"https://user:p%40ss@hooks.example/ingest?k=1#receiver-notes","auth_header":{"name":"X-Api-Key","value":{"file":"secrets/lifted/auth_header/value"}}}'
+[deliver.needs]
+secrets = [{ pointer = "/auth_header/value", value = "tok-123" }]
+park = { method = "POST", url = "https://hooks.example/ingest?k=1" }
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"n":1}']
+expect = "cancelled"
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://hooks.example/ingest?k=1"
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+body = '{"n":1}'
+
+# former deployment.rs (delivery after the host stamps the deployment: one FETCH, acked 1).
+[[deliver]]
+name = "an open instance delivers after the host stamps the deployment"
+settings = '{"url":"https://hooks.example/ingest"}'
+[deliver.needs]
+fetch = [{ method = "POST", url = "https://hooks.example/ingest", status = 200 }]
+[[deliver.steps]]
+stream = 1
+delivery = 1
+lines = ['{"n":1}']
+expect = { acked = 1 }
+[deliver.observe]
+seen = [{ op = "fetch", dest = "https://hooks.example/ingest" }]
+
+# former diagnostics.rs: a permanent drop warns once with a declared code and a masked target.
+[[deliver]]
+name = "a permanent drop warns with a declared code and a masked target"
+settings = '{"url":"https://user:fixture@hooks.example/ingest?k=1#receiver-notes"}'
+[deliver.needs]
+fetch = [{ method = "POST", url = "https://hooks.example/ingest?k=1", status = 401 }]
+[[deliver.steps]]
+stream = 1
+delivery = 1
+lines = ['{"n":1}']
+expect = { refused = "R_DENIED" }
+[deliver.observe]
+undeclared_errors = 0
+only_logs = true
+logs = [{ level = "warn", contains = "request-log webhook https://***@hooks.example/***?*** answered status 401; this log was dropped", code = "BUSBAR-busbar-export-webhook-7071", count = 1 }]

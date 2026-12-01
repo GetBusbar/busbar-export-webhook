@@ -7,8 +7,8 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use busbar_plugin_abi::secure::SecureVec;
-use percent_encoding::percent_decode_str;
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::secure::SecureVec;
 use std::fmt::Write as _;
 use url::{Position, Url};
 
@@ -81,31 +81,25 @@ fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
     Ok(Some(value))
 }
 
-/// Append directly into custody. The appended bytes must be UTF-8 and free of ASCII controls (and, for the
-/// username, of `:`); otherwise they are wiped and the credential is refused.
+/// Append the percent-decoded `text` into custody (the sdk's decoder returns wiped buffers). The appended bytes
+/// must be UTF-8 and free of ASCII controls (and, for the username, of `:`); otherwise they are wiped and the
+/// credential is refused.
 fn append_decoded(pair: &mut SecureVec, text: &str, username: bool) -> Result<(), &'static str> {
-    let start = pair.len();
-    for byte in percent_decode_str(text) {
-        pair.extend_from_slice(&[byte]);
-    }
-    let decoded = &pair[start..];
-    if std::str::from_utf8(decoded).is_err()
+    let decoded = codec::percent_decode_lossy(text.as_bytes(), false);
+    if std::str::from_utf8(&decoded).is_err()
         || decoded.iter().any(u8::is_ascii_control)
         || (username && decoded.contains(&b':'))
     {
-        pair.truncate(start);
         return Err(CREDENTIAL);
     }
+    pair.extend_from_slice(&decoded);
     Ok(())
 }
 
 /// Raw tab, CR or LF in an authority holding userinfo: the URL parser would silently drop them.
 fn dropped_control_in_userinfo(text: &str) -> bool {
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let authority = rest
-        .split(|c| matches!(c, '/' | '\\' | '?' | '#'))
-        .next()
-        .unwrap_or_default();
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 

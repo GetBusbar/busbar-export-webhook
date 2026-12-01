@@ -23,7 +23,11 @@ dropped-in = []
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-export-webhook = { path = "../export-webhook" }
 # `export!` (busbar-ffi's one macro, re-exported): the image's only `unsafe` token, in the SDK's own macro.
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) needs the logic crate's `golden` feature: the SDK's host side.
+busbar-export-webhook = { path = "../export-webhook", features = ["golden"] }
 
 [lints]
 workspace = true

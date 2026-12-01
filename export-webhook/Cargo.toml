@@ -14,21 +14,22 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (IF §15 rule 1a): the MIN-3 plugin interface. Pinned by git rev in `.busbar-ref`.
-busbar-plugin-abi = { workspace = true }
-# The settings shape; the JSON codec is sonic-rs (AGREED 223), never serde_json (IF §15 rule 4c).
+# The ONE busbar crate a plugin names (IF §15 rule 1a): the plugin sdk, by git rev, with its JSON reader and codecs.
+busbar-plugin-sdk = { workspace = true, features = ["json", "codec"] }
+# The settings shape; the JSON reader is the sdk's, never serde_json (IF §15 rule 4c).
 serde = { workspace = true }
-sonic-rs = { workspace = true }
 # The WHATWG parser the sink reads its target by: the request's path and query, the userinfo's Basic value and
 # the ambiguous-url refusal.
 url = { workspace = true }
-percent-encoding = { workspace = true }
+# Basic credentials are encoded straight into guarded storage (the sdk codec returns a String).
 base64 = { workspace = true }
 itoa = { workspace = true }
 
-[dev-dependencies]
-# The plugin test facade (SDK safe test host): the one busbar dev-dependency (IF §15 rule 1b).
-busbar-plugin-test = { workspace = true }
+[features]
+# TEST HARNESS ONLY: the host side of the SDK, for the wire golden recorder in the plugin crate's tests (it drives the
+# linked image through its real entries). Listed in `[workspace.metadata.busbar] test-only-features`, so no shipped
+# build has it.
+golden = ["busbar-plugin-sdk/host"]
 
 [lints]
 workspace = true
