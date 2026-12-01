@@ -11,11 +11,9 @@
 //! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
 //! to the suffix after a positive partial ACK.
 
-use busbar_plugin_abi::export::{self, Ack};
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::need::need::NeedErr;
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::typed::export::{BadLine, Lines};
+use busbar_plugin_sdk::typed::{fact, failed, refused, Fail, NeedErr, SecureVec};
 
 /// BUSBAR-7070: the host refused the target.
 const DISABLED: u16 = 7070;
@@ -31,37 +29,30 @@ pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 /// sets `max_body` to 0.
 pub const RESPONSE_CAP: u64 = 0;
 
-/// The record at byte `at` of a delivered batch, in place: its body, which is exactly one line (a newline byte in
-/// it is part of the line), and where the next record starts. `None` at the end. The host writes one generic
-/// `TEXT` record per line (busbar-ports `codec::export`, ruling p3-1); a batch that holds anything else is the
-/// host's defect and is refused.
-pub fn line_at(batch: &[u8], at: usize) -> Result<Option<(&[u8], usize)>, Fail> {
-    let mut records = Records::new(batch.get(at..).unwrap_or_default());
-    match records.next_rec() {
-        None => Ok(None),
-        Some(Ok(record)) if record.tag == tag::TEXT => {
-            Ok(Some((record.body, batch.len() - records.rest().len())))
-        }
-        Some(Ok(record)) => Err(Fail::refused_because(
+/// The refusal a line the batch cannot give is: the host writes one generic `TEXT` record per line (busbar-ports
+/// `codec::export`, ruling p3-1); a batch that holds anything else is the host's defect and is refused.
+pub fn bad_line(bad: BadLine) -> Fail {
+    match bad {
+        BadLine::NotALine(tag) => Fail::refused_because(
             refused::R_INVALID,
             format!(
                 "a delivered batch is one TEXT record per line; found record tag {:#06x}",
-                record.tag
+                tag
             ),
-        )),
-        Some(Err(_)) => Err(Fail::refused_because(
+        ),
+        BadLine::Framing => Fail::refused_because(
             refused::R_INVALID,
             "a delivered batch is one TEXT record per line; its records do not frame",
-        )),
+        ),
     }
 }
 
 /// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
 /// (export 4.0), is refused whole, before a line of it is POSTed.
-pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
-    let (mut at, mut found) = (0, 0u64);
-    while let Some((_, next)) = line_at(batch, at)? {
-        at = next;
+pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
+    let mut found = 0u64;
+    for line in batch {
+        line.map_err(bad_line)?;
         found += 1;
     }
     if found != u64::from(lines) {
@@ -76,17 +67,9 @@ pub fn check(batch: &[u8], lines: u32) -> Result<(), Fail> {
 /// The HMAC domain and its zero-byte separator (DES-347 r3 §2).
 const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
 
-fn lower_hex(bytes: &[u8], out: &mut [u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for (&byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {
-        pair[0] = DIGITS[usize::from(byte >> 4)];
-        pair[1] = DIGITS[usize::from(byte & 0x0f)];
-    }
-}
-
 pub fn hex_prefix(prefix: &[u8; 16]) -> [u8; 32] {
     let mut hex = [0; 32];
-    lower_hex(prefix, &mut hex);
+    hex.copy_from_slice(codec::hex_lower(prefix).as_bytes());
     hex
 }
 
@@ -100,7 +83,7 @@ impl DeliveryKey {
         let mut key = [0; 60];
         key[..32].copy_from_slice(prefix);
         key[32] = b'-';
-        lower_hex(&delivery.to_be_bytes(), &mut key[33..49]);
+        key[33..49].copy_from_slice(codec::hex_lower(&delivery.to_be_bytes()).as_bytes());
         key[49] = b'-';
         Self(key)
     }
@@ -228,23 +211,11 @@ pub fn step_fail(target: &str, e: NeedErr) -> Fail {
 }
 
 /// A batch that stops before consuming a record answers the failure and its facts; after a partial delivery the
-/// host consumes only the acknowledged count, so the failure is never built.
-pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<Reply, Fail> {
+/// host consumes only the acknowledged count (answered), so the failure is never built.
+pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<u64, Fail> {
     if accepted == 0 {
         Err(fail())
     } else {
-        ack(accepted)
+        Ok(u64::from(accepted))
     }
-}
-
-/// `ACK{accepted}` carries the count of consumed records: delivered and empty ones, never a refused one.
-pub fn ack(accepted: u32) -> Result<Reply, Fail> {
-    let mut reply = Reply::with_capacity(16);
-    reply.put_pod(
-        export::tag::ACK,
-        &Ack {
-            accepted: u64::from(accepted),
-        },
-    )?;
-    Ok(reply)
 }
