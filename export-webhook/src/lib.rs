@@ -26,9 +26,9 @@
 //! discarded before reexec. Canonical serving uses core's defaults, including a 30-second delivery deadline,
 //! with a bounded queue of waiting lines and one delivery call at a time per instance.
 //!
-//! No `unsafe`: the image's one `unsafe` token is the SDK's own `export!` in the cdylib crate.
-
-#![deny(unsafe_code)]
+//! No `unsafe`: the image's one `unsafe` token is the SDK's own `export!` expansion, outside this source.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod config;
 mod migrate;

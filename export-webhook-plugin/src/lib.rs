@@ -5,6 +5,8 @@
 //! carries (`kind: export`, module `request-log-webhook`). The logic crate's `PLUGIN` is exported as this image's
 //! ONE symbol, `busbar_plugin` (`export!`, IF §7.7). The logic crate exports nothing, so a build that links it
 //! carries no symbol.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub use busbar_export_webhook::PLUGIN;
 
