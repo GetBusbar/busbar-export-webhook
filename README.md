@@ -113,7 +113,7 @@ CI builds the cdylib in a release `--lib` step with no dev units; it exports one
 
 CI runs the unit tests (`export-webhook/src/tests.rs`: the settings grammar and its refusals, the target, the
 lines, the verdict table, the answer and C-ERRORS) and `testing/conformance/cases.toml`, which
-`busbar-plugin-conformance` runs against the built release image through the real loader: the export suite,
+`busbar-plugin-conformance` (busbar-release's runner, crate `crates/busbar-release-plugin-conformance`) runs against the built release image through the real loader: the export suite,
 the migration cases, the settings, header and credential refusals, and the exact POST requests, acks, refusals, logs and deployment behaviour of `deliver`. The repo has no `unsafe`.
 
 ## License
