@@ -12,15 +12,17 @@
 //! to the suffix after a positive partial ACK.
 
 use busbar_plugin_sdk::codec;
-use busbar_plugin_sdk::typed::export::{BadLine, Lines};
-use busbar_plugin_sdk::typed::{fact, failed, refused, Fail, NeedErr, SecureVec};
+use busbar_plugin_sdk::typed::export::Lines;
+use busbar_plugin_sdk::typed::{fact, failed, Fail, SecureVec};
+
+pub(crate) use crate::cold::{bad_line, refused_fail, step_fail};
 
 /// BUSBAR-7070: the host refused the target.
-const DISABLED: u16 = 7070;
+pub(crate) const DISABLED: u16 = 7070;
 /// BUSBAR-7071: the receiver refused a line with a status that will not pass; the batch is refused to core.
 pub const NON_2XX: u16 = 7071;
 /// BUSBAR-7072: a transport failure.
-const TRANSPORT_ERROR: u16 = 7072;
+pub(crate) const TRANSPORT_ERROR: u16 = 7072;
 /// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 
@@ -28,24 +30,6 @@ pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 /// headers and closes the connection without reading the response body. The status-only request
 /// sets `max_body` to 0.
 pub const RESPONSE_CAP: u64 = 0;
-
-/// The refusal a line the batch cannot give is: the host writes one generic `TEXT` record per line (busbar-ports
-/// `codec::export`, ruling p3-1); a batch that holds anything else is the host's defect and is refused.
-pub fn bad_line(bad: BadLine) -> Fail {
-    match bad {
-        BadLine::NotALine(tag) => Fail::refused_because(
-            refused::R_INVALID,
-            format!(
-                "a delivered batch is one TEXT record per line; found record tag {:#06x}",
-                tag
-            ),
-        ),
-        BadLine::Framing => Fail::refused_because(
-            refused::R_INVALID,
-            "a delivered batch is one TEXT record per line; its records do not frame",
-        ),
-    }
-}
 
 /// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
 /// (export 4.0), is refused whole, before a line of it is POSTed.
@@ -56,10 +40,7 @@ pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
         found += 1;
     }
     if found != u64::from(lines) {
-        return Err(Fail::refused_because(
-            refused::R_INVALID,
-            format!("core stated {lines} lines for a delivered batch that holds {found}"),
-        ));
+        return Err(crate::cold::wrong_count(lines, found));
     }
     Ok(())
 }
@@ -156,58 +137,7 @@ pub fn verdict(status: u16) -> Verdict {
 /// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy. It is
 /// built only when core will read it (see `stopped`).
 pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)]) -> Fail {
-    let fail = Fail::failed_because(
-        failed::F_UPSTREAM,
-        format!("request-log webhook {target} answered status {status}"),
-    )
-    .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
-    match retry_after(headers) {
-        Some(s) => fail.with_fact(fact::FACT_RETRY_AFTER_S, s),
-        None => fail,
-    }
-}
-
-/// A permanent refusal from the receiver, reported to core as REFUSED (export contract: core drops the lines as
-/// `refused` and counts them in `busbar_export_dropped_total`; it never retries a REFUSED answer). A REFUSED
-/// Fail carries no facts, so the status rides in the text. Built only when core will read it (see `stopped`).
-pub fn refused_fail(target: &str, status: u16) -> Fail {
-    Fail::refused_because(
-        refused::R_DENIED,
-        format!("request-log webhook {target} refused the batch with status {status}"),
-    )
-    .with_error(NON_2XX)
-}
-
-/// The Fail a failed step carries. The text names the target only as the log lines do (masked).
-pub fn step_fail(target: &str, e: NeedErr) -> Fail {
-    match e {
-        NeedErr::Denied => Fail::refused_because(
-            refused::R_DENIED,
-            format!("the host refused the webhook target {target}; fix settings.url"),
-        )
-        .with_error(DISABLED),
-        NeedErr::Timeout => Fail::failed_because(
-            failed::F_TIMEOUT,
-            format!("request-log webhook {target} did not answer in time"),
-        )
-        .with_error(TRANSPORT_ERROR),
-        NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => Fail::failed_because(
-            failed::F_UNAVAILABLE,
-            format!("request-log webhook {target} could not be reached"),
-        )
-        .with_error(TRANSPORT_ERROR),
-        NeedErr::Limit => Fail::failed_because(
-            failed::F_LIMIT,
-            format!("request-log webhook {target} hit a size or quota limit"),
-        )
-        .with_error(TRANSPORT_ERROR),
-        NeedErr::Absent | NeedErr::Taken | NeedErr::Skipped | NeedErr::Invalid => {
-            Fail::failed_because(
-                failed::F_INTERNAL,
-                format!("request-log webhook {target}: the host could not run the request"),
-            )
-        }
-    }
+    crate::cold::upstream_fail(target, status, retry_after(headers))
 }
 
 /// A batch that stops before consuming a record answers the failure and its facts; after a partial delivery the
