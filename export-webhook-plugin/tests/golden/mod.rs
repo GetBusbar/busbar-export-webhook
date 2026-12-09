@@ -4,7 +4,8 @@
 //! The wire golden recorder (test code; the engine's busbar-plugin-test `golden`, which this repository does not
 //! link): drives this plugin's linked image through its real entries, the crossings core makes, and records every
 //! answer byte for byte, one line per crossing: `<label> <status> <hex>`. Equal transcripts are identical wire bytes.
-//! NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded.
+//! NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded. The host (its crypto
+//! table) is the caller's: the wire golden's answers every crypto call "unsupported".
 
 use std::fmt::Write as _;
 
@@ -14,30 +15,9 @@ use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Kind, LinkedPlugin};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::host_side::entry;
-use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::host_side::watch::{ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME};
 use busbar_plugin_sdk::records::{tag, Reply, Writer};
 use busbar_plugin_sdk::types::{Bytes, Call, Status};
-
-/// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
-struct NoCrypto;
-
-impl HostCrypto for NoCrypto {
-    fn crypto(_: &Req<'_>) -> CryptoOut {
-        CryptoOut::written(0, |_| Err(1))
-    }
-    fn random(_: &mut [u8]) -> Result<(), u32> {
-        Err(1)
-    }
-    fn hmac_sha256_parts(_: &[u8], _: &[&[u8]]) -> Result<[u8; 32], u32> {
-        Err(1)
-    }
-    fn digest_stream(_: u32) -> Result<Box<dyn StreamDigest>, u32> {
-        Err(1)
-    }
-}
-
-static HOST: Host = host::<NoCrypto>();
 
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
@@ -245,26 +225,11 @@ pub struct Deliver<'a> {
     pub lines: &'a [&'a [u8]],
 }
 
-/// An export image's transcript: describe; check, then open, with `settings`; each of `delivers` (and its NEED steps,
-/// answered with `answer(need records)`); each `(scope, snapshot records)` of `renders`; each delivery id of
-/// `confirms`.
-pub fn export(
-    plugin: &'static LinkedPlugin,
-    settings: &[u8],
-    delivers: &[Deliver<'_>],
-    renders: &[(u32, &[u8])],
-    confirms: &[u64],
-    answer: impl FnMut(&[u8]) -> Vec<u8>,
-) -> String {
-    export_on(
-        &HOST, 16, plugin, settings, delivers, renders, confirms, answer,
-    )
-}
-
-/// [`export`] on `host` (its crypto, and the process's deployment id), each async call following at most `steps`
-/// NEED steps.
+/// An export image's transcript on `host` (its crypto, and the process's deployment id): describe; check, then open,
+/// with `settings`; each of `delivers` (and its NEED steps, at most `steps` per call, answered with
+/// `answer(need records)`); each `(scope, snapshot records)` of `renders`; each delivery id of `confirms`.
 #[allow(clippy::too_many_arguments)]
-pub fn export_on(
+pub fn export(
     host: &'static Host,
     steps: usize,
     plugin: &'static LinkedPlugin,
