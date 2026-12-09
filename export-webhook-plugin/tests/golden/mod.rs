@@ -142,18 +142,19 @@ pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u
 /// crossing recorded: the opened instance of kind `K`, if any.
 fn admit<K: Kind>(
     log: &mut String,
+    host: &'static Host,
     plugin: &'static LinkedPlugin,
     settings: &[u8],
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Option<Instance<K>> {
     let image = Admitted::linked(plugin).expect("a linked image");
     cross(log, "describe", ENTRY_DESCRIBE, |lease| {
-        image.describe(&HOST, lease)
+        image.describe(host, lease)
     });
     let mut open = |label: &str, flags, log: &mut String| {
         let (mut inst, mut chain) = (None, None);
         let mut need = cross(log, label, ENTRY_OPEN, |lease| {
-            match image.open::<K>(&HOST, settings.to_vec(), flags, lease) {
+            match image.open::<K>(host, settings.to_vec(), flags, lease) {
                 OpenAnswer::Done(status, opened) => {
                     inst = opened;
                     status
@@ -191,12 +192,14 @@ fn admit<K: Kind>(
     open("open", 0, log)
 }
 
-/// One async call over `bufs` and each NEED step after it (at most 16), every crossing recorded.
+/// One async call over `bufs` and each NEED step after it (at most `steps`), every crossing recorded.
+#[allow(clippy::too_many_arguments)]
 fn chain<K: Kind>(
     log: &mut String,
     label: &str,
     inst: &Instance<K>,
     slot: usize,
+    steps: usize,
     bufs: ChainBufs,
     pack: impl FnOnce(&ChainBufs, &mut dyn FnMut(&Call<'_>) -> Status) -> Status,
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
@@ -211,7 +214,7 @@ fn chain<K: Kind>(
             }
         }
     });
-    for step in 1..=16 {
+    for step in 1..=steps {
         let Some(c) = chain.as_mut() else { break };
         let results = answer(&need);
         let mut done = false;
@@ -251,11 +254,29 @@ pub fn export(
     delivers: &[Deliver<'_>],
     renders: &[(u32, &[u8])],
     confirms: &[u64],
+    answer: impl FnMut(&[u8]) -> Vec<u8>,
+) -> String {
+    export_on(
+        &HOST, 16, plugin, settings, delivers, renders, confirms, answer,
+    )
+}
+
+/// [`export`] on `host` (its crypto, and the process's deployment id), each async call following at most `steps`
+/// NEED steps.
+#[allow(clippy::too_many_arguments)]
+pub fn export_on(
+    host: &'static Host,
+    steps: usize,
+    plugin: &'static LinkedPlugin,
+    settings: &[u8],
+    delivers: &[Deliver<'_>],
+    renders: &[(u32, &[u8])],
+    confirms: &[u64],
     mut answer: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> String {
     use busbar_plugin_sdk::export as kind;
     let mut log = String::new();
-    let Some(inst) = admit::<kind::Marker>(&mut log, plugin, settings, &mut answer) else {
+    let Some(inst) = admit::<kind::Marker>(&mut log, host, plugin, settings, &mut answer) else {
         return log;
     };
     for (n, d) in delivers.iter().enumerate() {
@@ -276,6 +297,7 @@ pub fn export(
             &format!("deliver.{n}"),
             &inst,
             kind::slot::deliver,
+            steps,
             bufs,
             pack,
             &mut answer,
@@ -302,6 +324,7 @@ pub fn export(
             &format!("confirm.{n}"),
             &inst,
             kind::slot::confirm,
+            steps,
             ChainBufs::new(),
             pack,
             &mut answer,
