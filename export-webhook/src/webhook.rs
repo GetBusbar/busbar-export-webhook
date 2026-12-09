@@ -7,7 +7,7 @@ use busbar_plugin_sdk::host::{level, Digest, Hash, HostExt};
 use busbar_plugin_sdk::typed::export::{Batch, Delivery, Export, ExportDescribe, Receipt, Stream};
 use busbar_plugin_sdk::typed::{
     egress, endpoint_purpose, failed, refused, Ctx, Describe, Endpoints, Fail, Fetch, FetchHead,
-    Full, NeedErr, Plugin, SecretHandle, SecureVec, Settled as Out, TrustHandle,
+    Full, Plugin, SecretHandle, SecureVec, Settled as Out, TrustHandle,
 };
 use std::sync::{Mutex, PoisonError};
 
@@ -49,20 +49,7 @@ fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
-/// Add the field name to the SDK's classification of a failed secret lookup (at open or on a delivery).
-pub(super) fn auth_lookup_fail(error: NeedErr) -> Fail {
-    let fail = Fail::from(error);
-    let text = format!(
-        "could not resolve settings.auth_header.value ({})",
-        fail.text()
-    );
-    match error {
-        NeedErr::Denied | NeedErr::Absent | NeedErr::Taken => {
-            Fail::refused_because(fail.code(), text)
-        }
-        _ => Fail::failed_because(fail.code(), text),
-    }
-}
+pub(super) use crate::cold::auth_lookup_fail;
 
 /// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
@@ -226,17 +213,19 @@ impl Export for Webhook {
         batch: Batch,
         out: &mut Receipt,
     ) -> Result<(), Fail> {
-        let accepted = self.post_lines(cx, delivery, batch).await?;
+        let accepted = self.post_lines(cx, &delivery, batch).await?;
         Ok(out.ack(accepted)?)
     }
 }
 
 impl Webhook {
     /// POST the batch's lines; how many records were consumed.
+    /// `batch` is owned, not borrowed: `Batch` is not `Sync` (it is read in place between awaits), so a
+    /// `&Batch` held across the POSTs would make `deliver`'s future not `Send`.
     async fn post_lines(
         &self,
         cx: Ctx<'static>,
-        delivery: Delivery,
+        delivery: &Delivery,
         batch: Batch,
     ) -> Result<u64, Fail> {
         if delivery.stream != Stream::LOGS {
@@ -339,10 +328,7 @@ impl Webhook {
                             cx.services().log_error(
                                 level::WARN,
                                 post::NON_2XX,
-                                &format!(
-                                    "request-log webhook {} answered status {status}; this log was dropped",
-                                    self.target.log
-                                ),
+                                &crate::cold::dropped_text(&self.target.log, status),
                             );
                             post::refused_fail(&self.target.log, status)
                         });
