@@ -4,7 +4,8 @@
 //! The wire golden recorder (test code; the engine's busbar-plugin-test `golden`, which this repository does not
 //! link): drives this plugin's linked image through its real entries, the crossings core makes, and records every
 //! answer byte for byte, one line per crossing: `<label> <status> <hex>`. Equal transcripts are identical wire bytes.
-//! NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded.
+//! NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded. The host (its crypto
+//! table) is the caller's: the wire golden's answers every crypto call "unsupported".
 
 use std::fmt::Write as _;
 
@@ -14,30 +15,9 @@ use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Kind, LinkedPlugin};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::host_side::entry;
-use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::host_side::watch::{ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME};
 use busbar_plugin_sdk::records::{tag, Reply, Writer};
 use busbar_plugin_sdk::types::{Bytes, Call, Status};
-
-/// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
-struct NoCrypto;
-
-impl HostCrypto for NoCrypto {
-    fn crypto(_: &Req<'_>) -> CryptoOut {
-        CryptoOut::written(0, |_| Err(1))
-    }
-    fn random(_: &mut [u8]) -> Result<(), u32> {
-        Err(1)
-    }
-    fn hmac_sha256_parts(_: &[u8], _: &[&[u8]]) -> Result<[u8; 32], u32> {
-        Err(1)
-    }
-    fn digest_stream(_: u32) -> Result<Box<dyn StreamDigest>, u32> {
-        Err(1)
-    }
-}
-
-static HOST: Host = host::<NoCrypto>();
 
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
@@ -142,18 +122,19 @@ pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u
 /// crossing recorded: the opened instance of kind `K`, if any.
 fn admit<K: Kind>(
     log: &mut String,
+    host: &'static Host,
     plugin: &'static LinkedPlugin,
     settings: &[u8],
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Option<Instance<K>> {
     let image = Admitted::linked(plugin).expect("a linked image");
     cross(log, "describe", ENTRY_DESCRIBE, |lease| {
-        image.describe(&HOST, lease)
+        image.describe(host, lease)
     });
     let mut open = |label: &str, flags, log: &mut String| {
         let (mut inst, mut chain) = (None, None);
         let mut need = cross(log, label, ENTRY_OPEN, |lease| {
-            match image.open::<K>(&HOST, settings.to_vec(), flags, lease) {
+            match image.open::<K>(host, settings.to_vec(), flags, lease) {
                 OpenAnswer::Done(status, opened) => {
                     inst = opened;
                     status
@@ -191,12 +172,14 @@ fn admit<K: Kind>(
     open("open", 0, log)
 }
 
-/// One async call over `bufs` and each NEED step after it (at most 16), every crossing recorded.
+/// One async call over `bufs` and each NEED step after it (at most `steps`), every crossing recorded.
+#[allow(clippy::too_many_arguments)]
 fn chain<K: Kind>(
     log: &mut String,
     label: &str,
     inst: &Instance<K>,
     slot: usize,
+    steps: usize,
     bufs: ChainBufs,
     pack: impl FnOnce(&ChainBufs, &mut dyn FnMut(&Call<'_>) -> Status) -> Status,
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
@@ -211,7 +194,7 @@ fn chain<K: Kind>(
             }
         }
     });
-    for step in 1..=16 {
+    for step in 1..=steps {
         let Some(c) = chain.as_mut() else { break };
         let results = answer(&need);
         let mut done = false;
@@ -242,10 +225,13 @@ pub struct Deliver<'a> {
     pub lines: &'a [&'a [u8]],
 }
 
-/// An export image's transcript: describe; check, then open, with `settings`; each of `delivers` (and its NEED steps,
-/// answered with `answer(need records)`); each `(scope, snapshot records)` of `renders`; each delivery id of
-/// `confirms`.
+/// An export image's transcript on `host` (its crypto, and the process's deployment id): describe; check, then open,
+/// with `settings`; each of `delivers` (and its NEED steps, at most `steps` per call, answered with
+/// `answer(need records)`); each `(scope, snapshot records)` of `renders`; each delivery id of `confirms`.
+#[allow(clippy::too_many_arguments)]
 pub fn export(
+    host: &'static Host,
+    steps: usize,
     plugin: &'static LinkedPlugin,
     settings: &[u8],
     delivers: &[Deliver<'_>],
@@ -255,7 +241,7 @@ pub fn export(
 ) -> String {
     use busbar_plugin_sdk::export as kind;
     let mut log = String::new();
-    let Some(inst) = admit::<kind::Marker>(&mut log, plugin, settings, &mut answer) else {
+    let Some(inst) = admit::<kind::Marker>(&mut log, host, plugin, settings, &mut answer) else {
         return log;
     };
     for (n, d) in delivers.iter().enumerate() {
@@ -276,6 +262,7 @@ pub fn export(
             &format!("deliver.{n}"),
             &inst,
             kind::slot::deliver,
+            steps,
             bufs,
             pack,
             &mut answer,
@@ -302,6 +289,7 @@ pub fn export(
             &format!("confirm.{n}"),
             &inst,
             kind::slot::confirm,
+            steps,
             ChainBufs::new(),
             pack,
             &mut answer,

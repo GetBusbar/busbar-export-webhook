@@ -8,8 +8,33 @@
 
 mod golden;
 
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::need::op;
 use golden::{need_res, Deliver};
+
+/// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
+struct NoCrypto;
+
+impl HostCrypto for NoCrypto {
+    fn crypto(_: &Req<'_>) -> CryptoOut {
+        CryptoOut::written(0, |_| Err(1))
+    }
+    fn random(_: &mut [u8]) -> Result<(), u32> {
+        Err(1)
+    }
+    fn hmac_sha256_parts(_: &[u8], _: &[&[u8]]) -> Result<[u8; 32], u32> {
+        Err(1)
+    }
+    fn digest_stream(_: u32) -> Result<Box<dyn StreamDigest>, u32> {
+        Err(1)
+    }
+}
+
+static HOST: Host = host::<NoCrypto>();
+
+/// The NEED steps each recorded call follows at most.
+const GOLDEN_STEPS: usize = 16;
 
 /// Settings: current, legacy-shaped and invalid.
 const SETTINGS: [&str; 30] = [
@@ -95,6 +120,8 @@ fn the_wire_is_the_recorded_golden() {
     // Every settings bag, its secret (if any) resolving to a good value.
     for settings in SETTINGS {
         wire += &golden::export(
+            &HOST,
+            GOLDEN_STEPS,
             plugin,
             settings.as_bytes(),
             &delivers,
@@ -123,6 +150,8 @@ fn the_wire_is_the_recorded_golden() {
             need_res(op::SECRET, 9, 0, b"", &[]),
         ] {
             wire += &golden::export(
+                &HOST,
+                GOLDEN_STEPS,
                 plugin,
                 settings,
                 &delivers[..2],
@@ -151,6 +180,8 @@ fn the_wire_is_the_recorded_golden() {
     for first in &fetches {
         for second in &fetches[..4] {
             wire += &golden::export(
+                &HOST,
+                GOLDEN_STEPS,
                 plugin,
                 br#"{"url":"https://u:p@h.example/x","auth_header":{"name":"X-Key","value":{"$secret":1}}}"#,
                 &delivers[..3],
