@@ -11,7 +11,6 @@
 //! Its own test binary: the deployment id is process-wide and keep-once, and the wire golden records an unstamped
 //! deployment.
 
-#[allow(dead_code)]
 mod golden;
 
 use busbar_plugin_sdk::host::Host;
@@ -157,7 +156,7 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
     // The receiver: every FETCH answered 200 and recorded; the secret answered with the operator's value.
     let mut posted: Vec<Posted> = Vec::new();
     let mut secrets = 0;
-    let log = golden::export_on(
+    let log = golden::export(
         &HOST,
         256,
         &busbar_export_webhook_plugin::PLUGIN,
