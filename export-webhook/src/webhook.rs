@@ -213,18 +213,20 @@ impl Export for Webhook {
         batch: Batch,
         out: &mut Receipt,
     ) -> Result<(), Fail> {
-        let accepted = self.post_lines(cx, &delivery, &batch).await?;
+        let accepted = self.post_lines(cx, &delivery, batch).await?;
         Ok(out.ack(accepted)?)
     }
 }
 
 impl Webhook {
     /// POST the batch's lines; how many records were consumed.
+    /// `batch` is owned, not borrowed: `Batch` is not `Sync` (it is read in place between awaits), so a
+    /// `&Batch` held across the POSTs would make `deliver`'s future not `Send`.
     async fn post_lines(
         &self,
         cx: Ctx<'static>,
         delivery: &Delivery,
-        batch: &Batch,
+        batch: Batch,
     ) -> Result<u64, Fail> {
         if delivery.stream != Stream::LOGS {
             return Err(Fail::refused_because(
