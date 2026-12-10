@@ -83,8 +83,8 @@ Security notes:
   `Authorization` when the URL produces a Basic header. Both settings shapes also refuse the names
   `busbar-sealed-fields` and `busbar-sealed-query`, regardless of case. Core reserves these names for its own
   metadata. A refusal names the field and omits its value.
-- Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a path shown as
-  `/***` and a query as `?***`.
+- Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a non-root path
+  shown as `/***` (root or empty paths omit the suffix) and a query as `?***`.
 
 ## Older settings
 

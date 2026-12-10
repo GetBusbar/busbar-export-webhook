@@ -136,12 +136,12 @@ impl Plugin for Webhook {
     }
 
     fn settled(&self, out: &mut Out<'_, '_>) -> Result<(), Full> {
-        let settled = self
-            .settled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        settled.map_or(Ok(()), |settled| settled.write(out))
+        let mut guard = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(settled) = guard.as_ref() {
+            settled.write(out)?;
+            *guard = None;
+        }
+        Ok(())
     }
 
     /// DRY_RUN: validate the plugin's settings shape without a Need and declare the endpoint that
@@ -234,8 +234,12 @@ impl Webhook {
                 "this sink carries only the logs stream",
             ));
         }
-        let lines = batch.lines();
         let mut key = post::DeliveryKey::new(self.prefix(cx)?, delivery.id);
+        let lines = batch.lines();
+        batch.read(|all| post::check(all, lines))?;
+        if lines == 0 {
+            return Ok(0);
+        }
         let fetched;
         let auth = match &self.auth {
             Some(Auth { name, source }) => Some((
@@ -267,12 +271,11 @@ impl Webhook {
             fixed[stated] = field;
             stated += 1;
         }
-        batch.read(|all| post::check(all, lines))?;
         let url = self.target.url.as_str();
         let mut at = 0usize;
         let mut body = SecureVec::new();
         // At the top of each pass `i` records are consumed, so `i` is the ACK's prefix.
-        for i in 0u32.. {
+        for i in 0..lines {
             // A batch read ends with the closure. Keep the current line in custody across the POST,
             // and reuse the wiped buffer for subsequent lines.
             let next = batch.read(|all| {
