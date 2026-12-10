@@ -257,3 +257,51 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
         assert_eq!(post.headers.len(), 3, "line {k}: no other header");
     }
 }
+
+#[test]
+fn an_empty_batch_acknowledges_zero_without_resolving_the_secret() {
+    set_deployment(DEPLOYMENT);
+    let mut secrets = 0;
+    let log = golden::export(
+        &HOST,
+        16,
+        &busbar_export_webhook_plugin::PLUGIN,
+        SETTINGS.as_bytes(),
+        &[Deliver {
+            stream: LOGS,
+            delivery: 0x30,
+            attempt: 1,
+            lines: &[],
+        }],
+        &[],
+        &[],
+        |answer| {
+            let mut results = Vec::new();
+            for rec in Records::new(answer) {
+                let rec = rec.expect("framed records");
+                if rec.tag != tag::NEED {
+                    continue;
+                }
+                match decode_need(rec.body).expect("a NEED core's router decodes") {
+                    Need::Secret { handle } => {
+                        assert_eq!(handle, 1, "the auth header's secret reference");
+                        secrets += 1;
+                        results.extend(need_res(op::SECRET, 0, 0, AUTH_VALUE, &[]));
+                    }
+                    _ => panic!("an empty batch asks for nothing"),
+                }
+            }
+            assert!(!results.is_empty(), "a NEED step names at least one NEED");
+            results
+        },
+    );
+    assert_eq!(
+        delivered(&log, 0),
+        (0, Some(0)),
+        "empty batch acknowledges 0:\n{log}"
+    );
+    assert_eq!(
+        secrets, 1,
+        "only open resolves the secret; empty deliver does not"
+    );
+}

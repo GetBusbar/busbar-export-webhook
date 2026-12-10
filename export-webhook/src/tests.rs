@@ -241,6 +241,17 @@ fn a_literal_at_sign_is_allowed_only_in_a_conventional_authority() {
 }
 
 #[test]
+fn multiple_at_signs_in_authority_are_refused_as_ambiguous() {
+    for url in [
+        "https://user@evil.example@good.example/hook",
+        "https://a@b@h.example",
+        "http://user@evil.example@good.example:8080/hook?q=1",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::AMBIGUOUS), "{url}");
+    }
+}
+
+#[test]
 fn log_names_hide_the_path_query_and_userinfo() {
     let log = |url| target::parse(url).expect("target").log;
     assert_eq!(log("https://h.example/"), "https://h.example");
