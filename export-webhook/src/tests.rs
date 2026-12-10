@@ -58,6 +58,37 @@ fn a_refusal_names_the_field_and_never_the_value() {
 }
 
 #[test]
+fn explicit_null_auth_header_is_omitted_without_rewrite() {
+    let p = parsed(r#"{"url":"https://h.example","auth_header":null}"#);
+    assert!(p.header.is_none());
+    assert!(!p.rewrite);
+    assert!(!p.omit_unbuildable_header);
+    assert_eq!(p.url.as_str(), "https://h.example");
+    assert_eq!(
+        config::canonical(p.url.as_str(), p.header.as_ref())
+            .expect("canonical JSON")
+            .as_slice(),
+        &br#"{"url":"https://h.example"}"#[..]
+    );
+}
+
+#[test]
+fn wrong_length_header_pairs_are_refused_without_echoing_values() {
+    for bad in [
+        r#"{"url":"https://h.example","auth_header":[]}"#,
+        r#"{"url":"https://h.example","auth_header":["X-Key"]}"#,
+        r#"{"url":"https://h.example","auth_header":["X-Key","tok","sekrit-extra"]}"#,
+    ] {
+        let words = match config::parse(bad.as_bytes()) {
+            Err(e) => e,
+            Ok(_) => panic!("{bad} must be refused"),
+        };
+        assert!(!words.contains("sekrit-extra"), "{words}");
+        assert!(words.contains("`auth_header`"), "{words}");
+    }
+}
+
+#[test]
 fn canonical_keeps_url_and_header_and_drops_the_rest() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key",{"$secret":3}],"max_inflight_deliveries":4}"#,
@@ -128,6 +159,38 @@ fn headers_that_cannot_be_sent_are_named() {
     assert_eq!(config::unbuildable(&handle()), None);
     assert!(config::value_builds(b"hello\tworld"));
     assert!(!config::value_builds(b"a\x7fb"));
+}
+
+#[test]
+fn reserved_header_names_are_case_insensitive_and_conditional_on_basic() {
+    for core_reserved in [
+        "busbar-sealed-fields",
+        "Busbar-Sealed-Fields",
+        "BUSBAR-SEALED-QUERY",
+    ] {
+        for basic in [false, true] {
+            let why = config::reserved_name(core_reserved, basic)
+                .expect("core metadata name must be refused");
+            assert!(why.contains("reserved"), "{core_reserved}: {why}");
+        }
+    }
+    for always_conflicting in ["content-type", "Content-Type", "IDEMPOTENCY-KEY"] {
+        for basic in [false, true] {
+            let why = config::reserved_name(always_conflicting, basic)
+                .expect("generated header name must be refused");
+            assert!(why.contains("conflicts"), "{always_conflicting}: {why}");
+        }
+    }
+    for auth in ["authorization", "Authorization", "AUTHORIZATION"] {
+        assert_eq!(config::reserved_name(auth, false), None);
+        let why = config::reserved_name(auth, true)
+            .expect("authorization conflicts when URL supplies Basic");
+        assert!(why.contains("conflicts"), "{auth}: {why}");
+    }
+    for allowed in ["X-Key", "X-Api-Key"] {
+        assert_eq!(config::reserved_name(allowed, false), None);
+        assert_eq!(config::reserved_name(allowed, true), None);
+    }
 }
 
 #[test]
@@ -238,6 +301,17 @@ fn a_literal_at_sign_is_allowed_only_in_a_conventional_authority() {
     );
     let target = target::parse("https://hooks.example/teams/%40design").expect("target");
     assert_eq!(target.url.as_str(), "https://hooks.example/teams/%40design");
+}
+
+#[test]
+fn multiple_at_signs_in_authority_are_refused_as_ambiguous() {
+    for url in [
+        "https://user@evil.example@good.example/hook",
+        "https://a@b@h.example",
+        "http://user@evil.example@good.example:8080/hook?q=1",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::AMBIGUOUS), "{url}");
+    }
 }
 
 #[test]
@@ -500,6 +574,44 @@ fn retry_after_accepts_delta_seconds_with_optional_http_whitespace() {
 }
 
 #[test]
+fn retry_after_matches_case_insensitively_after_preceding_headers() {
+    type HeaderCase<'a> = (&'a str, &'a [(&'a str, &'a [u8])], Option<u64>);
+    let cases: &[HeaderCase<'_>] = &[
+        ("retry-after", &[("retry-after", b"12")], Some(12)),
+        ("RETRY-AFTER", &[("RETRY-AFTER", b" 45\t")], Some(45)),
+        (
+            "multiple preceding headers",
+            &[
+                ("date", b"Wed, 21 Oct 2026 07:28:00 GMT"),
+                ("x-request-id", b"req-123"),
+                ("ReTrY-aFtEr", b"90"),
+            ],
+            Some(90),
+        ),
+        (
+            "preceding headers without retry-after",
+            &[
+                ("date", b"Wed, 21 Oct 2026 07:28:00 GMT"),
+                ("server", b"gw"),
+            ],
+            None,
+        ),
+    ];
+    for &(label, raw_headers, expected) in cases {
+        let headers: Vec<(String, SecureVec)> = raw_headers
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), SecureVec::from(value)))
+            .collect();
+        let fail = post::upstream_fail("https://h.example", 503, &headers);
+        let seconds = fail
+            .facts()
+            .find(|(key, _)| *key == busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S)
+            .map(|(_, seconds)| seconds);
+        assert_eq!(seconds, expected, "{label}");
+    }
+}
+
+#[test]
 fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_sdk::fail::{fact, failed};
     let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
@@ -552,6 +664,22 @@ fn every_step_failure_maps_to_its_status_code_and_diagnostic() {
         );
         assert!(!fail.text().contains("sekrit"));
     }
+}
+
+#[test]
+fn refused_fail_carries_refused_status_and_diagnostic_7071() {
+    use busbar_plugin_sdk::fail::refused;
+    use busbar_plugin_sdk::types::Status;
+
+    let fail = post::refused_fail("https://***@h.example/***", 404);
+    assert_eq!(fail.status(), Status::REFUSED);
+    assert_eq!(fail.code(), refused::R_DENIED);
+    assert_eq!(fail.error(), post::NON_2XX);
+    assert_eq!(fail.error(), 7071);
+    assert_eq!(
+        fail.text(),
+        "request-log webhook https://***@h.example/*** refused the batch with status 404"
+    );
 }
 
 #[test]
