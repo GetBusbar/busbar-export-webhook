@@ -193,7 +193,11 @@ pub struct Parsed {
 const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
-    let bag: Bag = json::parse(bytes).map_err(|_| NOT_SETTINGS)?;
+    if json::exceeds_max_depth(bytes, json::MAX_JSON_DEPTH) {
+        return Err(NOT_SETTINGS);
+    }
+    let mut decoded = SecureVec::zeroed(bytes.len());
+    let bag: Bag = json::from_slice_borrowed(bytes, &mut decoded).map_err(|_| NOT_SETTINGS)?;
     let pair = matches!(bag.auth_header, Some(HeaderIn::Pair(..)));
     let header = bag.auth_header.map(|h| match h {
         HeaderIn::Object(h) => h,
