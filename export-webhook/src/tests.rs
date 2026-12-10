@@ -757,3 +757,36 @@ fn diagnostics_json_matches_the_declared_error_numbers() {
     }
     assert_eq!(live, post::ERRORS);
 }
+
+#[test]
+fn escaped_credentials_and_depth_limit_work_with_borrowed_settings_parse() {
+    let p = parsed(
+        r#"{"url":"https://u:p\u0061ss@hooks.example/in","auth_header":["X-Key","tok\u002d1"]}"#,
+    );
+    assert_eq!(p.url.as_str(), "https://u:pass@hooks.example/in");
+    assert!(
+        matches!(p.header, Some(Header { ref name, value: Value::Literal(ref s) }) if name == "X-Key" && s.as_str() == "tok-1")
+    );
+
+    let depth = busbar_plugin_sdk::json::MAX_JSON_DEPTH + 2;
+    let deep = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(config::parse(deep.as_bytes()).is_err());
+}
+
+#[test]
+fn delivery_key_encodes_prefix_and_delivery_id_in_lowercase_hex() {
+    let prefix = post::hex_prefix(&[
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    assert_eq!(&prefix, b"00112233445566778899aabbccddeeff");
+    let mut key = post::DeliveryKey::new(&prefix, 0x0123_4567_89ab_cdef);
+    assert_eq!(
+        key.line(0),
+        b"00112233445566778899aabbccddeeff-0123456789abcdef-0"
+    );
+    assert_eq!(
+        key.line(u32::MAX),
+        b"00112233445566778899aabbccddeeff-0123456789abcdef-4294967295"
+    );
+}

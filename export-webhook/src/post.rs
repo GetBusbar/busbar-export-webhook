@@ -11,7 +11,6 @@
 //! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
 //! to the suffix after a positive partial ACK.
 
-use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::typed::export::Lines;
 use busbar_plugin_sdk::typed::{fact, failed, Fail, SecureVec};
 
@@ -48,9 +47,20 @@ pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
 /// The HMAC domain and its zero-byte separator (DES-347 r3 §2).
 const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
+    debug_assert_eq!(out.len(), bytes.len() * 2);
+    let (pairs, _) = out.as_chunks_mut::<2>();
+    for (&byte, pair) in bytes.iter().zip(pairs) {
+        pair[0] = HEX_LOWER[usize::from(byte >> 4)];
+        pair[1] = HEX_LOWER[usize::from(byte & 0x0f)];
+    }
+}
+
 pub fn hex_prefix(prefix: &[u8; 16]) -> [u8; 32] {
     let mut hex = [0; 32];
-    hex.copy_from_slice(codec::hex_lower(prefix).as_bytes());
+    write_hex_lower(prefix, &mut hex);
     hex
 }
 
@@ -64,7 +74,7 @@ impl DeliveryKey {
         let mut key = [0; 60];
         key[..32].copy_from_slice(prefix);
         key[32] = b'-';
-        key[33..49].copy_from_slice(codec::hex_lower(&delivery.to_be_bytes()).as_bytes());
+        write_hex_lower(&delivery.to_be_bytes(), &mut key[33..49]);
         key[49] = b'-';
         Self(key)
     }
