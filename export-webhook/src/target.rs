@@ -114,8 +114,8 @@ fn ambiguous_as_written(text: &str) -> bool {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return true;
     }
-    rest.split_once(['/', '\\', '?', '#'])
-        .is_some_and(|(_, suffix)| suffix.contains('@'))
+    let (authority, suffix) = rest.split_once(['/', '\\', '?', '#']).unwrap_or((rest, ""));
+    suffix.contains('@') || authority.matches('@').count() > 1
 }
 
 pub fn parse(text: &str) -> Result<Target, &'static str> {
