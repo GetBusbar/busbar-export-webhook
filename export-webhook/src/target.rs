@@ -103,6 +103,17 @@ fn dropped_control_in_userinfo(text: &str) -> bool {
     authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 
+/// Explicit empty userinfo (`https://@host/` or `https://:@host/`): WHATWG URL parsing strips it,
+/// which would silently downgrade a credentialed webhook URL to an unauthenticated request.
+fn empty_userinfo_in_authority(text: &str) -> bool {
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let Some((userinfo, _)) = authority.split_once('@') else {
+        return false;
+    };
+    userinfo.is_empty() || userinfo == ":"
+}
+
 /// Check literal `@` against the original authority boundary, before URL normalization.
 fn ambiguous_as_written(text: &str) -> bool {
     if !text.contains('@') {
@@ -129,6 +140,9 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
         return Err(CREDENTIAL);
     }
     let u = Url::parse(text).map_err(|_| NOT_URL)?;
+    if empty_userinfo_in_authority(text) {
+        return Err(CREDENTIAL);
+    }
     let parts = if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
         Err(NOT_URL)
     } else if u[Position::BeforePath..].contains('@') {
