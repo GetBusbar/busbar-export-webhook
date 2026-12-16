@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Legacy settings conversion (IF §47). The plugin drops the two 1.x limits keys from the rewritten bag
-//! and reports numeric values via `CORE_CFG(LIMITS)`, using 1 for the historical effective value of zero.
-//! The pinned core accepts that record in `ConvertUnstamped` and refuses it in `Canonical` open. Core's
-//! canonical serving path uses its own default limits.
+//! and reports numeric values via `CORE_CFG(LIMITS)`, mapping `max_inflight_deliveries: 0` to `1` (its
+//! historical effective value) while refusing `delivery_timeout_secs: 0`. The pinned core accepts that
+//! record in `ConvertUnstamped` and refuses it in `Canonical` open. Core's canonical serving path uses
+//! its own default limits.
 //!
 //! A `[name, value]` header becomes an object. Core lifts a 1.x literal value into a secret file
 //! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
@@ -19,9 +20,9 @@ use crate::config::Parsed;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_INFLIGHT: u64 = 65_535;
 
-/// `CORE_CFG(LIMITS, "", {...})`: 1.x's `delivery_timeout_secs` as `timeout_ms` and `max_inflight_deliveries` as
-/// `max_inflight` (0 was effectively 1); no key, no fragment. A refusal names the key and its bound, never
-/// the operator's value.
+/// `CORE_CFG(LIMITS, "", {...})`: 1.x's `delivery_timeout_secs` (1..=600; 0 is refused) as `timeout_ms`
+/// and `max_inflight_deliveries` (0..=65,535; 0 maps to 1) as `max_inflight`; no key, no fragment. A
+/// refusal names the key and its bound, never the operator's value.
 pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
     let timeout_ms = match p.timeout_secs {
         None => None,
