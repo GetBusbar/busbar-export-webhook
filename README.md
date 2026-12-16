@@ -1,120 +1,209 @@
-<!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-export-webhook
 
-First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (module: request-log-webhook), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/ and name it from an export.<name>.module: request-log-webhook block.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Busbar](https://img.shields.io/badge/busbar-1.6.0-0A66C2)](https://getbusbar.com)
+[![Plugin kind](https://img.shields.io/badge/kind-export-2ea043)](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md)
 
-| kind | alias | crate | busbar | license |
+The request-log webhook sink for Busbar: a `kind: export` plugin (canonical name `busbar-export-webhook`, module
+alias `request-log-webhook`) that POSTs each request-log line to an operator-configured URL through the host's
+FETCH step. It is **not** linked into the default Busbar 1.6.0 binary; it ships as a signed plugin tarball that
+you drop into `plugins.dir`.
+
+| kind | module alias | crates | busbar | license |
 |---|---|---|---|---|
-| `export` | `request-log-webhook` | `busbar-export-webhook-plugin` | 1.6.0 (pinned in `.busbar-ref`) | Apache-2.0 |
+| `export` | `request-log-webhook` | `busbar-export-webhook` (logic), `busbar-export-webhook-plugin` (cdylib) | 1.6.0 | Apache-2.0 |
 
-<!-- fleet:header:end -->
+## Installation (Busbar 1.6.0)
 
-## What it is for
+Place the signed `busbar-export-webhook` tarball in the plugin directory and enable plugin loading:
 
-`busbar-export-webhook` is a `kind: export` busbar plugin on the plugin sdk (`busbar-plugin-sdk`). It POSTs
-each request-log line (the `logs` stream), as the compact JSON line it is, to the operator's URL through the host's
-FETCH step. Busbar's core owns batching, delivery identity, retry scheduling, per-delivery deadlines,
-queue admission, egress and TLS policy, and secret custody. Status-only FETCH returns the response
-status and headers and closes the connection without reading the response body.
+```yaml
+plugins:
+  enabled: true
+  dir: plugins
+```
 
-For each line the plugin sends `content-type: application/json`, the Basic authorization derived from usable URL userinfo
-(a userinfo never rides in the URL), the optional `auth_header`, and `Idempotency-Key: <prefix>-<delivery>-<line>`.
-`<prefix>` encodes the first 16 bytes of HMAC-SHA256 as 32 lowercase hex digits. The key is the deployment ID.
-The message is the ASCII string `busbar.export.idempotency.v1`, one zero byte, then the normalized FETCH URL
-without userinfo or a fragment. `<delivery>` is core's ID for the line set in 16 hex digits, and `<line>` is the
-record's index in that set. A delivery before the deployment is stamped returns F_BUSY with Retry-After 1 s
-and sends nothing. A 2xx is the receiver's receipt (custody ACCEPTED, the default). `ACK{accepted}` counts the
-consumed prefix: delivered and empty records. A permanently refused line is never counted as delivered.
+Busbar verifies first-party signed tarballs automatically against its embedded release trust roots (see
+[verify.md](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md)); no extra trust configuration is
+needed. `busbar --list-plugins` inventories the tarballs in `plugins.dir`, and `busbar --validate` dry-checks the
+configuration:
 
-- A 408, 425, 429 or 5xx answer, or a transport failure, stops the batch at that line. With no records consumed,
-  the sink reports the failure and any facts. For a retryable HTTP status, those facts include the status
-  and a valid `Retry-After` value. The sink reads delta-seconds only, as ASCII digits that fit in an unsigned
-  64-bit integer, with optional surrounding spaces or tabs. Core keeps the delivery ID when it resends the
-  whole set.
-- After consuming any records, the sink reports only the prefix count on a stop. If attempts remain, core
-  uses its own backoff and offers the suffix under a fresh delivery ID. Core drops the suffix when the
-  attempt budget is exhausted. Both a whole-set retry and a suffix delivery increment `attempt`.
-- Any other non-2xx answer (for example 400, 401, 403, 404, 413, 422) is a permanent refusal, not acceptance:
-  it stops the batch at that line. As the first record of a delivery, the sink warns
-  BUSBAR-busbar-export-webhook-7071 and the batch is answered REFUSED (`R_DENIED`, diagnostic 7071); core does not retry it, drops the
-  remaining set with reason `refused` and counts those lines in `busbar_export_dropped_total`. After a delivered
-  prefix, only that prefix is acknowledged; core offers the rest under a fresh delivery ID, where the refused
-  line is POSTed once more and, refused again, reported REFUSED as above (if the attempt budget is already
-  spent, core drops the rest as `attempts_exhausted`, also counted). Lines after a refused line in the same
-  set are not POSTed; they are counted in the same drop.
-- When the prefix is empty, a host refusal of the target returns REFUSED with diagnostic 7070. Transport
-  failures such as a timeout or a size or quota limit return FAILED with diagnostic 7072. Core owns how those
-  returned diagnostic fields are presented.
+```sh
+busbar --list-plugins
+busbar --validate
+```
 
-At the pinned core revision, delivery starts at attempt one and has at most three attempts, including any suffix
-deliveries. Core uses jittered exponential backoff with a 100 ms floor and a 250 ms initial ceiling, and caps a
-wait including `Retry-After` at 300 s. A returned refusal or limit failure from the active binding drops
-the remaining set.
+Before the dry check, Busbar resolves a secret-backed `settings.url` to its plain string. The dry check validates
+the settings shape but does not fetch or validate the `auth_header` value; that value is fetched and validated
+when the instance opens.
 
-Diagnostics are documented in [docs/diagnostics.json](docs/diagnostics.json).
+The cdylib exports exactly one symbol, `busbar_plugin` (via the SDK's `export!`), and only when built with the
+`dropped-in` feature. A Busbar build that links the logic crate directly carries no symbol.
 
-## Config
+## Configuration
 
-Configured under the `request-log-webhook` module name (`export.<name>.module: request-log-webhook`), with these
-settings (unknown keys are refused):
+Each instance is a named entry in the `export:` map:
 
-| key | default | meaning |
-|---|---|---|
-| `url` | required | Use an `https://` webhook target that meets core's egress and TLS policy. The settings parser also accepts `http://`, but the host's `OPEN_WEB` FETCH class requires HTTPS for delivery. A secret reference (`{env:}`, `{file:}`, `{module:}`) is resolved to the plain string. |
-| `auth_header` | none | One header, expressed as `{ name, value }` with a secret reference for `value`. The name must be an HTTP token and follow the field restrictions below. |
+```yaml
+export:
+  audit-webhook:
+    module: request-log-webhook
+    settings:
+      url: https://hooks.example/ingest?k=1
+      auth_header:
+        name: Authorization
+        value: { env: WEBHOOK_AUTHORIZATION }
+```
 
-At the pinned core revision, canonical serving uses a 30-second deadline per delivery call. Each export
-instance has a bounded queue of waiting lines and processes one delivery call at a time.
+Settings (unknown keys are refused; the schema is [`export-webhook/settings.schema.json`](export-webhook/settings.schema.json)):
 
-Security notes:
+| key | type | default | meaning |
+|---|---|---|---|
+| `url` | string | required | The webhook target. Use `https://`. The parser also accepts the HTTP scheme, but delivery uses core's `OPEN_WEB` egress class, which requires HTTPS, and remains subject to core's egress and TLS policy. May be a secret reference (`env`, `file` or `module`), which core resolves to the plain string. Userinfo becomes an `Authorization: Basic` header (see [Security](#security)). |
+| `auth_header` | `{ name, value }` or null | none | One extra header sent on every POST. `value` is a secret reference; core binds it to a handle; the plugin fetches it when the instance opens and again for each delivery that holds at least one record and passes the stream, deployment-stamp, and batch framing and count checks, never retaining it. `name` must be a non-empty RFC 9110 token (at most 65,535 bytes); the resolved value may hold no control byte other than tab. Null omits the header. |
 
-- The sink removes URL userinfo from the destination. It percent-decodes the username and password for Basic
-  authorization. A userinfo that cannot be sent as written is refused: a username or password that does not
-  decode to UTF-8, a `:` in the decoded username, or an ASCII control character in either. The refusal names
-  `settings.url` and omits the credential.
-- A URL with credentials must use the conventional `https://` or `http://` authority spelling. An `@` after
-  the authority is refused. Percent-encode reserved delimiters in credentials.
-- URL fragments are removed from the destination used for FETCH and the idempotency key. Existing settings
-  with a fragment get a new key prefix while posting to the same path and query.
-- Current settings refuse an `auth_header` with an invalid name or value or a framing or connection field
-  name (`content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`, `trailer`,
-  `keep-alive`, `proxy-connection`). Current and older settings both refuse `auth_header` names that
-  duplicate a plugin-generated header, regardless of case. This covers `Content-Type`, `Idempotency-Key` and
-  `Authorization` when the URL produces a Basic header. Both settings shapes also refuse the names
-  `busbar-sealed-fields` and `busbar-sealed-query`, regardless of case. Core reserves these names for its own
-  metadata. A refusal names the field and omits its value.
-- Log lines name the target by scheme, a masked userinfo marker (`***@`), host and port, with a non-root path
-  shown as `/***` (root or empty paths omit the suffix) and a query as `?***`.
+Refused `auth_header` names (case-insensitive):
 
-## Older settings
+- Framing and connection fields: `content-length`, `transfer-encoding`, `host`, `connection`, `te`, `upgrade`,
+  `trailer`, `keep-alive`, `proxy-connection`. Refused in current settings; in 1.x settings the header is
+  omitted with a warning instead (see [Migrating 1.x settings](#migrating-1x-settings)).
+- Fields the plugin generates (always refused): `content-type`, `idempotency-key`, and `authorization` when the URL supplies Basic
+  credentials.
+- Core's sealed-value metadata (always refused): `busbar-sealed-fields`, `busbar-sealed-query`.
 
-For an unstamped deployment, core's `ConvertUnstamped` open accepts the plugin's canonical settings and
-`CORE_CFG(LIMITS)` record. The plugin removes the legacy keys from the settings and reports
-`delivery_timeout_secs` in milliseconds as `timeout_ms` and `max_inflight_deliveries` as `max_inflight`,
-using `1` for a legacy `0`.
+A refusal names the field and never echoes its value.
 
-On a stamped deployment, numeric legacy limits can pass the plugin's `CHECK`. Core refuses the
-`CORE_CFG(LIMITS)` record during `Canonical` open. For an unstamped conversion, core discards the
-migration-only pump before reexec. The canonical serving path uses core's defaults, including the
-30-second delivery deadline, regardless of the numeric values that the plugin reported.
+## Behavior
 
-Explicit null limit keys are removed without setting a core limit, and current header validation still applies
-when those null keys are the only legacy syntax. The `[name, value]` header pair becomes `{ name, value }`.
-Core lifts a 1.x literal header value into a secret file. Migration preserves 1.5.5's omission of unbuildable
-headers for bags with a numeric legacy limit, a header pair, or a literal header value, subject to the
-field-name refusals above. A current bag needs no rewrite.
+The sink carries only the `logs` stream. Busbar core owns batching, delivery identity, retry scheduling and
+backoff, the attempt budget, per-delivery deadlines, queue admission, egress and TLS policy, and secret custody.
+Canonical serving uses core's defaults, including a 30-second deadline per delivery call, with a bounded queue
+of waiting lines and one delivery call at a time per instance.
 
-## Build
+### Requests
 
-CI builds the cdylib in a release `--lib` step with no dev units; it exports one symbol, `busbar_plugin`
-(`export!`).
+Each line is POSTed in order, as the compact JSON line it is, with:
 
-## Tests
+- `authorization: Basic …` when the URL carries userinfo (the userinfo itself never rides in the URL);
+- `content-type: application/json`;
+- the optional `auth_header`;
+- `idempotency-key: <prefix>-<delivery>-<line>`.
 
-CI runs the unit tests (`export-webhook/src/tests.rs`: the settings grammar and its refusals, the target, the
-lines, the verdict table, the answer and C-ERRORS) and `testing/conformance/cases.toml`, which
-`busbar-plugin-conformance` (busbar-release's runner, crate `crates/busbar-release-plugin-conformance`) runs against the built release image through the real loader: the export suite,
-the migration cases, the settings, header and credential refusals, and the exact POST requests, acks, refusals, logs and deployment behaviour of `deliver`. The repo has no `unsafe`.
+`<prefix>` is the first 16 bytes of HMAC-SHA256 as 32 lowercase hex digits, keyed by the deployment ID, over the
+ASCII string `busbar.export.idempotency.v1`, one zero byte, and the normalized FETCH URL (no userinfo, no
+fragment). `<delivery>` is core's delivery ID as 16 hex digits and `<line>` is the record's decimal index in
+that set, so a whole-set resend reuses the same keys. A delivery before the deployment is stamped returns
+`F_BUSY` with a `Retry-After` of 1 s and sends nothing.
+
+Every POST is status-only: the host returns the response status and headers and closes the connection without
+reading the response body. Empty records are not POSTed but still count toward the acknowledged prefix. A batch
+that does not frame as one text record per line, or does not hold the line count core stated, is refused whole
+(`R_INVALID`) before any line is sent.
+
+### Answers
+
+A 2xx is the receiver's receipt (custody `ACCEPTED`). `ACK{accepted}` counts the consumed prefix: delivered and
+empty records. A refused line is never counted as delivered.
+
+- **408, 425, 429, 5xx, or a transport failure** stops the batch at that line. With no records consumed, the
+  sink returns the failure with its facts: for an HTTP status, the status and any valid `Retry-After`
+  (delta-seconds only: ASCII digits that fit in an unsigned 64-bit integer, optional surrounding spaces or
+  tabs). Core keeps the delivery ID when it resends the whole set.
+- **After consuming records**, a stop reports only the prefix count. If attempts remain, core offers the suffix
+  under a fresh delivery ID; otherwise it drops the suffix. Both a whole-set retry and a suffix delivery
+  increment `attempt`.
+- **Any other non-2xx** (for example 400, 401, 403, 404, 413, 422) is a permanent refusal. As the first record
+  of a delivery, the sink logs a warning with `BUSBAR-busbar-export-webhook-7071` and answers `REFUSED`
+  (`R_DENIED`, diagnostic 7071). Core does not retry the refusal on the same binding; it drops the remaining
+  set with reason `refused` and counts those lines in `busbar_export_dropped_total`. (If a reload replaced the
+  instance's binding during the call, core may instead offer the set to its successor.) After a delivered prefix,
+  only the prefix is acknowledged; if attempts remain, core offers the rest under a fresh delivery ID, and that
+  attempt starts again at the refused line (with the attempt budget spent, core drops the rest as
+  `attempts_exhausted`). The stop applies only to the current call: lines after the refused line are not POSTed
+  in that call, but a later suffix attempt or a successor binding POSTs the refused line again and, if it
+  receives a 2xx, continues to the lines after it. When core drops the set, the unsent lines are counted in the
+  same drop.
+- **Host refusal of the target** with an empty prefix returns `REFUSED` with diagnostic 7070. Timeouts,
+  unreachable or TLS failures, and size or quota limits with an empty prefix return `FAILED` with diagnostic
+  7072. After any record has been consumed, each of these returns only the prefix `ACK`, with no diagnostic.
+
+### Diagnostics
+
+Defined in [docs/diagnostics.json](docs/diagnostics.json):
+
+| code | meaning |
+|---|---|
+| `BUSBAR-busbar-export-webhook-7070` | The host refused the webhook target (egress or transport policy). Fix `url`. |
+| `BUSBAR-busbar-export-webhook-7071` | A permanent (non-retryable, non-2xx) HTTP status refused the first record of a delivery, and the sink answered `REFUSED`. Core then drops the set or, after a reload, may offer it to a successor binding. |
+| `BUSBAR-busbar-export-webhook-7072` | Transport error (connection, timeout, TLS, DNS) or a size or quota limit. |
+| `BUSBAR-busbar-export-webhook-7109` | Retired: a reload no longer cuts a delivery in flight. |
+
+Watch `busbar_export_dropped_total{reason="refused"}` for lines lost to receiver refusals.
+
+## Security
+
+- **URL credentials.** Userinfo is removed from the destination and percent-decoded into an
+  `Authorization: Basic` value held in zeroizing storage. A userinfo that cannot be sent as written is refused,
+  never dropped or shortened: a username or password that does not decode to UTF-8, a `:` in the decoded
+  username, an ASCII control character in either, a raw tab, CR or LF in an authority that holds userinfo, or an
+  explicit empty userinfo (`https://@host/`, `https://:@host/`), which would otherwise silently downgrade to an
+  unauthenticated request. The refusal names `settings.url` and omits the credential.
+- **Ambiguous URLs.** A URL with credentials must use the `scheme://` authority spelling (HTTPS, or the HTTP scheme the parser also accepts); a literal
+  `@` after the authority, or more than one in it, is refused. Percent-encode reserved delimiters in credentials.
+- **Fragments** are removed from the FETCH destination and from the idempotency-key input.
+- **Secrets in custody.** The URL, Basic credentials and the resolved header value live in wiped buffers. The
+  `auth_header` secret is fetched when the instance opens and for each delivery that holds at least one record
+  and passes the stream, deployment-stamp, and batch framing and count checks (a delivery that fails any of
+  those checks, or holds zero records, skips the lookup); it is never retained.
+- **Masked logs.** Log lines name the target by scheme, a `***@` marker for userinfo, host and port; a non-root
+  path is shown as `/***` and a query as `?***`.
+- **No `unsafe`.** Both crates `forbid(unsafe_code)`; the image's only `unsafe` token is the SDK's own `export!`
+  expansion.
+
+Signed-plugin verification is described in Busbar's
+[verify.md](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md) and
+[plugins.md](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md). To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
+
+## Migrating 1.x settings
+
+For upgrade context see the [1.6 migration guide](https://getbusbar.com/docs/migration-1-6/). For an unstamped
+deployment, `open` accepts 1.x settings and rewrites them to the canonical bag (`url` and `auth_header`):
+
+- `delivery_timeout_secs` (1–600) is removed and reported to core as `timeout_ms` (milliseconds) in
+  `CORE_CFG(LIMITS)`; `max_inflight_deliveries` (0–65,535) is removed and reported as `max_inflight`, with `0`
+  reported as `1`. Out-of-range values are refused with the key named. Core accepts that record only during
+  unstamped conversion and refuses it in canonical open; canonical serving uses core's defaults regardless.
+- Explicit null limit keys are removed without setting a core limit and do not relax current header validation.
+- The `[name, value]` header pair becomes `{ name, value }`. When a 1.x literal header value is kept in the
+  rewritten bag, the plugin emits `CORE_CFG(LIFT)` and core lifts it into a secret file; an omitted header emits
+  no `LIFT`.
+- When a bag has a numeric legacy limit, a header pair, or a literal header value, a header whose name is a
+  framing or connection field or not a valid token, or whose value cannot be sent, is omitted with a warning (as
+  1.x did) rather than refused. Generated-field and sealed-metadata names are still refused, and a failed secret
+  lookup for the header value still fails the open.
+
+A current bag needs no rewrite.
+
+## Testing
+
+- Unit tests (`export-webhook/src/tests.rs`): the settings grammar and its refusals, the target, the lines, the
+  verdict table, the answer and the error list.
+- Wire golden (`export-webhook-plugin/tests/wire_golden.rs`): a byte-for-byte transcript of the scripted
+  crossings core makes into the image (describe, check, open with its secret need, and the scripted deliver and
+  refusal cases), recorded on an unstamped deployment. Valid log deliveries therefore answer `F_BUSY` before any
+  FETCH, so the transcript does not exercise the replies to FETCH-time outcomes (2xx, retryable, refused,
+  transport errors).
+- Stamped delivery (`export-webhook-plugin/tests/every_line_posted.rs`): on a stamped deployment, every line is
+  POSTed in order with the auth header and its `Idempotency-Key`, each delivery is acknowledged whole, and a
+  zero-record delivery acknowledges 0 without a secret lookup.
+- Conformance cases ([`testing/conformance/cases.toml`](testing/conformance/cases.toml)), run against the built
+  release image through the real loader: the export suite, migration, the settings, header and credential
+  refusals, and the exact POST requests, acks, refusals, logs and deployment behavior of `deliver`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
