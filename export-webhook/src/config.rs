@@ -265,14 +265,23 @@ const CONFLICTING_NAME: &str = "settings.auth_header.name conflicts with a webho
 /// Why core's sealed-value metadata cannot be configured as an auth header.
 const CORE_RESERVED_NAME: &str = "settings.auth_header.name is reserved for core's sealed-value metadata (busbar-sealed-fields, busbar-sealed-query); rename or remove the header";
 
+/// HTTP header names emitted or inspected by the webhook exporter.
+pub const HDR_AUTHORIZATION: &str = "authorization";
+/// Content-Type header emitted on webhook POST requests.
+pub const HDR_CONTENT_TYPE: &str = "content-type";
+/// Idempotency-Key header emitted on webhook POST requests.
+pub const HDR_IDEMPOTENCY_KEY: &str = "idempotency-key";
+/// Retry-After header inspected on upstream retryable responses.
+pub const HDR_RETRY_AFTER: &str = "retry-after";
+
 pub fn reserved_name(name: &str, basic: bool) -> Option<&'static str> {
     if name.eq_ignore_ascii_case("busbar-sealed-fields")
         || name.eq_ignore_ascii_case("busbar-sealed-query")
     {
         Some(CORE_RESERVED_NAME)
-    } else if name.eq_ignore_ascii_case("content-type")
-        || name.eq_ignore_ascii_case("idempotency-key")
-        || (basic && name.eq_ignore_ascii_case("authorization"))
+    } else if name.eq_ignore_ascii_case(HDR_CONTENT_TYPE)
+        || name.eq_ignore_ascii_case(HDR_IDEMPOTENCY_KEY)
+        || (basic && name.eq_ignore_ascii_case(HDR_AUTHORIZATION))
     {
         Some(CONFLICTING_NAME)
     } else {

@@ -128,7 +128,7 @@ pub enum Verdict {
 fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     let (_, value) = headers
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+        .find(|(name, _)| name.eq_ignore_ascii_case(crate::config::HDR_RETRY_AFTER))?;
     let value = std::str::from_utf8(value).ok()?.trim_matches([' ', '\t']);
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
