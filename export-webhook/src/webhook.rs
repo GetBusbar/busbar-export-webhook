@@ -261,8 +261,11 @@ impl Webhook {
         let mut fixed = [("", &b""[..]); 4];
         let mut stated = 0;
         for field in [
-            self.target.basic.as_deref().map(|v| ("authorization", v)),
-            Some(("content-type", &b"application/json"[..])),
+            self.target
+                .basic
+                .as_deref()
+                .map(|v| (config::HDR_AUTHORIZATION, v)),
+            Some((config::HDR_CONTENT_TYPE, &b"application/json"[..])),
             auth,
         ]
         .into_iter()
@@ -304,7 +307,7 @@ impl Webhook {
                 continue;
             }
             let mut headers = fixed;
-            headers[stated] = ("idempotency-key", key.line(i));
+            headers[stated] = (config::HDR_IDEMPOTENCY_KEY, key.line(i));
             let request = Fetch {
                 method: "POST",
                 url,

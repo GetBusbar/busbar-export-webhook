@@ -35,7 +35,8 @@ license = "Apache-2.0"
 publish = false
 repository = "https://github.com/GetBusbar/busbar-export-webhook"
 
-# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only. No member has a test-only feature.
+# SDK-SAFE-TEST-HOST §10.6 check 4: every member feature that is test-only.
+# `busbar-export-webhook/golden` enables busbar-plugin-sdk/host for wire golden tests and must stay listed.
 [workspace.metadata.busbar]
 test-only-features = ["busbar-export-webhook/golden"]
 
