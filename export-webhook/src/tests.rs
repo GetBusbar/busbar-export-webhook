@@ -149,6 +149,13 @@ fn headers_that_cannot_be_sent_are_named() {
             "{name:?}"
         );
     }
+    let max_name = "a".repeat(usize::from(u16::MAX));
+    assert_eq!(config::unbuildable(&header(&max_name, lit("v"))), None);
+    let over_max_name = "a".repeat(usize::from(u16::MAX) + 1);
+    assert_eq!(
+        config::unbuildable(&header(&over_max_name, lit("v"))),
+        Some(config::NOT_HTTP)
+    );
     assert_eq!(
         config::unbuildable(&header("X-Key", lit("a\nb"))),
         Some(config::NOT_HTTP)
