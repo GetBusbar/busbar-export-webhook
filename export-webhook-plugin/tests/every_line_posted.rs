@@ -305,3 +305,71 @@ fn an_empty_batch_acknowledges_zero_without_resolving_the_secret() {
         "only open resolves the secret; empty deliver does not"
     );
 }
+
+#[test]
+fn rotated_bad_secret_and_lookup_error_at_deliver_refuse_before_fetch() {
+    set_deployment(DEPLOYMENT);
+    let line = request_line(1);
+    let batch = [line.as_slice()];
+    let mut secrets = 0usize;
+    let log = golden::export(
+        &HOST,
+        16,
+        &busbar_export_webhook_plugin::PLUGIN,
+        SETTINGS.as_bytes(),
+        &[
+            Deliver {
+                stream: LOGS,
+                delivery: 0x40,
+                attempt: 1,
+                lines: &batch,
+            },
+            Deliver {
+                stream: LOGS,
+                delivery: 0x41,
+                attempt: 1,
+                lines: &batch,
+            },
+        ],
+        &[],
+        &[],
+        |answer| {
+            let mut results = Vec::new();
+            for rec in Records::new(answer) {
+                let rec = rec.expect("framed records");
+                if rec.tag != tag::NEED {
+                    continue;
+                }
+                match decode_need(rec.body).expect("a NEED core's router decodes") {
+                    Need::Secret { handle } => {
+                        assert_eq!(handle, 1, "the auth header's secret reference");
+                        secrets += 1;
+                        let reply = match secrets {
+                            1 => need_res(op::SECRET, 0, 0, AUTH_VALUE, &[]),
+                            2 => need_res(op::SECRET, 0, 0, b"bad\r\nX-Injected: 1", &[]),
+                            _ => need_res(op::SECRET, 2, 0, b"", &[]),
+                        };
+                        results.extend(reply);
+                    }
+                    Need::Fetch(_) => panic!("bad or missing secret must never issue a FETCH"),
+                    _ => panic!("unexpected NEED kind"),
+                }
+            }
+            assert!(!results.is_empty(), "a NEED step names at least one NEED");
+            results
+        },
+    );
+    assert_eq!(secrets, 3, "open + two deliveries each resolved the secret");
+    let (status_bad, ack_bad) = delivered(&log, 0);
+    assert_eq!(
+        (status_bad, ack_bad),
+        (busbar_plugin_sdk::types::Status::REFUSED.0, None),
+        "rotated header-injection secret must be REFUSED:\n{log}"
+    );
+    let (status_err, ack_err) = delivered(&log, 1);
+    assert_ne!(
+        status_err, 0,
+        "secret lookup error must not succeed:\n{log}"
+    );
+    assert_eq!(ack_err, None, "secret lookup error must not ACK:\n{log}");
+}
