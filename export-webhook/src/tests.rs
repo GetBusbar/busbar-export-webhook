@@ -57,17 +57,42 @@ fn a_1x_bag_is_older_and_its_pair_reads_as_the_object() {
 
 #[test]
 fn a_refusal_names_the_field_and_never_the_value() {
-    for bad in [
-        r#"{"url":"https://h.example","unknown":"sekrit-value"}"#,
-        r#"{"url":"https://h.example","auth_header":"sekrit-value"}"#,
-        r#"{"auth_header":{"name":"a","value":"sekrit-value"}}"#,
+    for (bad, expected_fragment) in [
+        (
+            r#"{"url":"https://h.example","unknown":"sekrit-value"}"#,
+            "unexpected key",
+        ),
+        (
+            r#"{"url":"https://h.example","auth_header":"sekrit-value"}"#,
+            "`auth_header`",
+        ),
+        (
+            r#"{"auth_header":{"name":"a","value":"sekrit-value"}}"#,
+            "missing required `url`",
+        ),
+        (
+            r#"{"url":123,"auth_header":{"name":"a","value":"sekrit-value"}}"#,
+            "`url` must be a string",
+        ),
+        (
+            r#"{"url":"https://h.example","auth_header":{"name":"a","value":{"$secret":0}}}"#,
+            r#"`{"$secret": n}`"#,
+        ),
+        (
+            r#"{"url":"https://h.example","delivery_timeout_secs":"sekrit-value"}"#,
+            "`delivery_timeout_secs`",
+        ),
+        (
+            r#"{"url":"https://h.example","max_inflight_deliveries":-1}"#,
+            "`max_inflight_deliveries`",
+        ),
     ] {
         let words = match config::parse(bad.as_bytes()) {
             Err(e) => e,
             Ok(_) => panic!("{bad} must be refused"),
         };
         assert!(!words.contains("sekrit-value"), "{words}");
-        assert!(words.contains("`url`"));
+        assert!(words.contains(expected_fragment), "{words}");
     }
 }
 
