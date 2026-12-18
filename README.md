@@ -95,6 +95,12 @@ fragment). `<delivery>` is core's delivery ID as 16 hex digits and `<line>` is t
 that set, so a whole-set resend reuses the same keys. A delivery before the deployment is stamped returns
 `F_BUSY` with a `Retry-After` of 1 s and sends nothing.
 
+**Duplicate delivery after a partial ACK.** If the receiver commits a POST but its response is lost
+after earlier records were consumed, core retries the suffix under a new delivery ID if attempts remain.
+The line index restarts at zero. The plugin receives neither the original ID nor the starting offset,
+so the same record arrives with a different `Idempotency-Key`. Receivers that need to suppress these
+duplicates should also deduplicate by a stable, unique event ID in the log record when available.
+
 Every POST is status-only: the host returns the response status and headers and closes the connection without
 reading the response body. Empty records are not POSTed but still count toward the acknowledged prefix. A batch
 that does not frame as one text record per line, or does not hold the line count core stated, is refused whole
@@ -189,11 +195,11 @@ A current bag needs no rewrite.
 
 - Unit tests (`export-webhook/src/tests.rs`): the settings grammar and its refusals, the target, the lines, the
   verdict table, the answer and the error list.
-- Wire golden (`export-webhook-plugin/tests/wire_golden.rs`): a byte-for-byte transcript of the scripted
-  crossings core makes into the image (describe, check, open with its secret need, and the scripted deliver and
-  refusal cases), recorded on an unstamped deployment. Valid log deliveries therefore answer `F_BUSY` before any
-  FETCH, so the transcript does not exercise the replies to FETCH-time outcomes (2xx, retryable, refused,
-  transport errors).
+- Wire golden (`export-webhook-plugin/tests/wire_golden.rs`): a byte-for-byte transcript of describe, check,
+  open and delivery on an unstamped deployment, including the `F_BUSY` response before any FETCH.
+- FETCH golden (`export-webhook-plugin/tests/every_line_posted.rs`): the stamped host checks that each
+  scripted FETCH reply is consumed by the expected POST. It compares the final status and wire bytes against
+  `fetch_golden.txt` for full and partial ACKs, refusals, retry metadata and transport errors.
 - Stamped delivery (`export-webhook-plugin/tests/every_line_posted.rs`): on a stamped deployment, every line is
   POSTed in order with the auth header and its `Idempotency-Key`, each delivery is acknowledged whole, and a
   zero-record delivery acknowledges 0 without a secret lookup.

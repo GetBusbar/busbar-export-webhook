@@ -78,7 +78,7 @@ impl<'de> Deserialize<'de> for SecretText {
 #[serde(deny_unknown_fields)]
 pub struct Handle {
     #[serde(rename = "$secret")]
-    pub n: u32,
+    pub n: std::num::NonZeroU16,
 }
 
 /// The header's value: a handle (the canonical shape) or, on an unstamped boot only, the 1.x literal string that
@@ -91,7 +91,7 @@ pub enum Value {
 }
 
 // Read by hand, not through `#[serde(untagged)]`: untagged buffers the input, and the handle's number reaches the
-// buffer as a `json::NUMBER_TOKEN` map that `u32` cannot then be read from.
+// buffer as a `json::NUMBER_TOKEN` map that cannot then be read as an integer.
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
