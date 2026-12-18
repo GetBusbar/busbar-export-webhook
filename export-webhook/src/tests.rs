@@ -29,6 +29,20 @@ fn a_current_bag_is_not_older() {
 }
 
 #[test]
+fn both_header_shapes_enforce_the_secret_handle_range() {
+    for (n, valid) in [(0, false), (1, true), (65535, true), (65536, false)] {
+        let handle = format!(r#"{{"$secret":{n}}}"#);
+        for header in [
+            format!(r#"{{"name":"X-Key","value":{handle}}}"#),
+            format!(r#"["X-Key",{handle}]"#),
+        ] {
+            let bag = format!(r#"{{"url":"https://h.example","auth_header":{header}}}"#);
+            assert_eq!(config::parse(bag.as_bytes()).is_ok(), valid, "{header}");
+        }
+    }
+}
+
+#[test]
 fn a_1x_bag_is_older_and_its_pair_reads_as_the_object() {
     let p = parsed(
         r#"{"url":"https://h.example","auth_header":["X-Key","tok"],"delivery_timeout_secs":2,"max_inflight_deliveries":64}"#,
