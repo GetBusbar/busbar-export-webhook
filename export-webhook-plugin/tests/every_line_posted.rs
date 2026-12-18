@@ -367,9 +367,9 @@ fn rotated_bad_secret_and_lookup_error_at_deliver_refuse_before_fetch() {
         "rotated header-injection secret must be REFUSED:\n{log}"
     );
     let (status_err, ack_err) = delivered(&log, 1);
-    assert_ne!(
-        status_err, 0,
-        "secret lookup error must not succeed:\n{log}"
+    assert_eq!(
+        (status_err, ack_err),
+        (busbar_plugin_sdk::types::Status::FAILED.0, None),
+        "secret lookup error must answer retryable FAILED without ACK:\n{log}"
     );
-    assert_eq!(ack_err, None, "secret lookup error must not ACK:\n{log}");
 }
