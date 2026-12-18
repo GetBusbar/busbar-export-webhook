@@ -18,7 +18,12 @@
           "additionalProperties": false,
           "required": ["name", "value"],
           "properties": {
-            "name": { "type": "string" },
+            "name": {
+              "type": "string",
+              "not": {
+                "pattern": "^([Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Ff][Ii][Ee][Ll][Dd][Ss]|[Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Qq][Uu][Ee][Rr][Yy]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Ii][Dd][Ee][Mm][Pp][Oo][Tt][Ee][Nn][Cc][Yy]-[Kk][Ee][Yy])$"
+              }
+            },
             "value": {
               "oneOf": [
                 {
@@ -37,7 +42,12 @@
           "minItems": 2,
           "maxItems": 2,
           "prefixItems": [
-            { "type": "string" },
+            {
+              "type": "string",
+              "not": {
+                "pattern": "^([Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Ff][Ii][Ee][Ll][Dd][Ss]|[Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Qq][Uu][Ee][Rr][Yy]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Ii][Dd][Ee][Mm][Pp][Oo][Tt][Ee][Nn][Cc][Yy]-[Kk][Ee][Yy])$"
+              }
+            },
             {
               "oneOf": [
                 {
@@ -87,7 +97,9 @@
               "name": {
                 "minLength": 1,
                 "maxLength": 65535,
-                "not": { "pattern": "[^A-Za-z0-9!#$%&'*+.^_`|~-]" }
+                "not": {
+                  "pattern": "[^A-Za-z0-9!#$%&'*+.^_`|~-]|^([Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Ff][Ii][Ee][Ll][Dd][Ss]|[Bb][Uu][Ss][Bb][Aa][Rr]-[Ss][Ee][Aa][Ll][Ee][Dd]-[Qq][Uu][Ee][Rr][Yy]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Ii][Dd][Ee][Mm][Pp][Oo][Tt][Ee][Nn][Cc][Yy]-[Kk][Ee][Yy]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Tt][Ee]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Kk][Ee][Ee][Pp]-[Aa][Ll][Ii][Vv][Ee]|[Pp][Rr][Oo][Xx][Yy]-[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn])$"
+                }
               }
             }
           }
