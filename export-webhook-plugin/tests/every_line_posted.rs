@@ -8,8 +8,8 @@
 //! carrying the configured auth header (its secret value as resolved) and its own scoped `Idempotency-Key`; and
 //! each delivery is acknowledged whole.
 //!
-//! Its own test binary: the deployment id is process-wide and keep-once, and the wire golden records an unstamped
-//! deployment.
+//! The FETCH golden also runs here. The deployment id is process-wide and keep-once, so this
+//! stamped binary stays separate from the unstamped wire golden.
 
 mod golden;
 
@@ -106,8 +106,8 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The last crossing of `deliver.{n}` in the transcript: its status and its ACK's `accepted`, if it has one.
-fn delivered(log: &str, n: usize) -> (u32, Option<u64>) {
+/// The final status and unmodified answer bytes (hex) after all NEEDs of `deliver.{n}`.
+fn delivery_result(log: &str, n: usize) -> &str {
     let label = format!("deliver.{n}");
     let step = format!("deliver.{n}.");
     let last = log
@@ -117,8 +117,11 @@ fn delivered(log: &str, n: usize) -> (u32, Option<u64>) {
             l == label || l.starts_with(&step)
         })
         .expect("the delivery crossed");
-    let mut fields = last.split(' ');
-    let _ = fields.next();
+    last.split_once(' ').expect("a labelled crossing").1
+}
+
+fn delivered(log: &str, n: usize) -> (u32, Option<u64>) {
+    let mut fields = delivery_result(log, n).split(' ');
     let status = fields.next().expect("a status").parse().expect("a number");
     let answer = unhex(fields.next().unwrap_or(""));
     let ack = Records::new(&answer)
@@ -372,4 +375,124 @@ fn rotated_bad_secret_and_lookup_error_at_deliver_refuse_before_fetch() {
         (busbar_plugin_sdk::types::Status::FAILED.0, None),
         "secret lookup error must answer retryable FAILED without ACK:\n{log}"
     );
+}
+
+#[test]
+fn fetch_outcomes_match_the_wire_golden() {
+    set_deployment(DEPLOYMENT);
+    let lines: [&[u8]; 3] = [br#"{"a":1}"#, b"", br#"{"b":"two"}"#];
+    let last: &[u8] = b"x";
+    let deliveries = [
+        Deliver {
+            stream: LOGS,
+            delivery: 7,
+            attempt: 1,
+            lines: &lines,
+        },
+        Deliver {
+            stream: LOGS,
+            delivery: 8,
+            attempt: 2,
+            lines: &[],
+        },
+        Deliver {
+            stream: LOGS,
+            delivery: 9,
+            attempt: 1,
+            lines: &[last],
+        },
+    ];
+    // Each label names the final wire answer when this FETCH is the first record.
+    let fetches = [
+        ("ack1", need_res(op::FETCH, 0, 200, b"", &[])),
+        ("ack1", need_res(op::FETCH, 0, 204, b"", &[])),
+        ("refused", need_res(op::FETCH, 0, 404, b"", &[])),
+        (
+            "429",
+            need_res(op::FETCH, 0, 429, b"", &[("Retry-After", b"30")]),
+        ),
+        (
+            "503",
+            need_res(op::FETCH, 0, 503, b"", &[("retry-after", b" 7 ")]),
+        ),
+        (
+            "500",
+            need_res(op::FETCH, 0, 500, b"", &[("Retry-After", b"soon")]),
+        ),
+        ("denied", need_res(op::FETCH, 1, 0, b"", &[])),
+        ("unavailable", need_res(op::FETCH, 2, 0, b"", &[])),
+        ("timeout", need_res(op::FETCH, 3, 0, b"", &[])),
+        ("internal", need_res(op::FETCH, 4, 0, b"", &[])),
+        ("internal", need_res(op::FETCH, 5, 0, b"", &[])),
+        ("limit", need_res(op::FETCH, 6, 0, b"", &[])),
+        ("unavailable", need_res(op::FETCH, 7, 0, b"", &[])),
+    ];
+    for (first_result, first) in &fetches {
+        for (second_result, second) in &fetches[..4] {
+            let mut script = vec![(lines[0], first)];
+            let expected = if *first_result == "ack1" {
+                // The empty middle record counts toward the prefix without a POST.
+                script.push((lines[2], second));
+                script.push((last, &fetches[0].1));
+                let prefix = if *second_result == "ack1" {
+                    "ack3"
+                } else {
+                    "ack2"
+                };
+                [prefix, "ack0", "ack1"]
+            } else {
+                // The first delivery stopped. The next FETCH belongs to the independent last delivery.
+                script.push((last, second));
+                [*first_result, "ack0", *second_result]
+            };
+            let mut script = script.into_iter();
+            let log = golden::export(
+                &HOST,
+                16,
+                &busbar_export_webhook_plugin::PLUGIN,
+                br#"{"url":"https://u:p@h.example/x","auth_header":{"name":"X-Key","value":{"$secret":1}}}"#,
+                &deliveries,
+                &[],
+                &[],
+                |answer| {
+                    let mut results = Vec::new();
+                    for rec in Records::new(answer) {
+                        let rec = rec.expect("framed records");
+                        if rec.tag != tag::NEED {
+                            continue;
+                        }
+                        match decode_need(rec.body).expect("a valid NEED") {
+                            Need::Secret { handle: 1 } => {
+                                results.extend(need_res(op::SECRET, 0, 0, b"tok", &[]));
+                            }
+                            Need::Fetch(fetch) => {
+                                let (body, reply) = script.next().expect("unexpected FETCH");
+                                assert_eq!(fetch.body, body);
+                                results.extend_from_slice(reply);
+                            }
+                            _ => panic!("unexpected NEED"),
+                        }
+                    }
+                    results
+                },
+            );
+            assert!(
+                script.next().is_none(),
+                "unused FETCH reply for {first_result}/{second_result}"
+            );
+            for (n, label) in expected.into_iter().enumerate() {
+                let golden = include_str!("fetch_golden.txt")
+                    .lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .find(|(name, _)| *name == label)
+                    .expect("a golden for each outcome")
+                    .1;
+                assert_eq!(
+                    delivery_result(&log, n),
+                    golden,
+                    "{first_result}/{second_result} delivery {n}"
+                );
+            }
+        }
+    }
 }
