@@ -32,37 +32,49 @@ fn method(slot: usize) -> u8 {
     u8::try_from(slot).expect("a method slot below 56")
 }
 
-/// One crossing, recorded as a line: `f` runs as entry
-/// `entry_index` of [`SLOT`] inside the entry guard. Returns its answer bytes.
-fn cross(
-    log: &mut String,
-    label: &str,
-    entry_index: u8,
-    f: impl FnOnce(&mut OutLease) -> Status,
-) -> Vec<u8> {
-    let mut block = vec![0; MAX_OUT];
-    let (status, bytes) = entry::guard_fixed(SLOT, entry_index, &mut block, |lease| {
-        let status = f(lease);
-        (status, lease.with_answer(<[u8]>::to_vec))
-    })
-    .expect("the entry guard ran");
-    let _ = write!(log, "{label} {} ", status.0);
-    for b in &recorded(label, &bytes) {
-        let _ = write!(log, "{b:02x}");
-    }
-    log.push('\n');
-    bytes
+struct Recorder {
+    log: String,
+    block: Vec<u8>,
 }
 
-/// The answer as recorded. An `open` answer's INSTANCE record body is the boxed instance's heap address (a per-run
-/// handle), so it is written as a fixed zero placeholder; the records are parsed and every other byte is kept.
-fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
-    let mut bytes = answer.to_vec();
-    if label != "open" && !label.starts_with("open.") {
-        return bytes;
+impl Recorder {
+    fn new() -> Self {
+        Self {
+            log: String::new(),
+            block: vec![0; MAX_OUT],
+        }
     }
+
+    /// One crossing, recorded as a line: `f` runs as entry `entry_index` of [`SLOT`] inside the entry guard.
+    /// Returns its answer slice (valid until the next crossing).
+    fn cross(
+        &mut self,
+        label: &str,
+        entry_index: u8,
+        f: impl FnOnce(&mut OutLease) -> Status,
+    ) -> &[u8] {
+        let (status, len) = entry::guard_fixed(SLOT, entry_index, &mut self.block, |lease| {
+            let status = f(lease);
+            (status, lease.with_answer(<[u8]>::len))
+        })
+        .expect("the entry guard ran");
+        let bytes = &mut self.block[..len];
+        if label == "open" || label.starts_with("open.") {
+            normalize_instance(bytes);
+        }
+        let _ = write!(self.log, "{label} {} ", status.0);
+        for b in bytes.iter() {
+            let _ = write!(self.log, "{b:02x}");
+        }
+        self.log.push('\n');
+        bytes
+    }
+}
+
+/// Replace only the per-run heap address in an open answer's INSTANCE record with zeros.
+fn normalize_instance(bytes: &mut [u8]) {
     let mut at = 0;
-    while let Some((rec_tag, len)) = record_head(&bytes, at) {
+    while let Some((rec_tag, len)) = record_head(bytes, at) {
         let body = at + 8;
         if rec_tag == busbar_plugin_sdk::records::tag::INSTANCE && len == 8 {
             if let Some(inst) = bytes.get_mut(body..body + 8) {
@@ -71,7 +83,6 @@ fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
         }
         at = body + len.next_multiple_of(8);
     }
-    bytes
 }
 
 /// The record head at `at` (tag u16, reserved u16, body length u32; native-endian): its tag and body length.
@@ -121,61 +132,67 @@ pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u
 /// Describe, then check and open with `settings` (each open NEED step answered with `answer(need records)`), every
 /// crossing recorded: the opened instance of kind `K`, if any.
 fn admit<K: Kind>(
-    log: &mut String,
+    rec: &mut Recorder,
     host: &'static Host,
     plugin: &'static LinkedPlugin,
     settings: &[u8],
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Option<Instance<K>> {
     let image = Admitted::linked(plugin).expect("a linked image");
-    cross(log, "describe", ENTRY_DESCRIBE, |lease| {
+    rec.cross("describe", ENTRY_DESCRIBE, |lease| {
         image.describe(host, lease)
     });
-    let mut open = |label: &str, flags, log: &mut String| {
-        let (mut inst, mut chain) = (None, None);
-        let mut need = cross(log, label, ENTRY_OPEN, |lease| {
-            match image.open::<K>(host, settings.to_vec(), flags, lease) {
-                OpenAnswer::Done(status, opened) => {
+    let _ = admit_open::<K>(rec, host, image, "check", OPEN_DRY_RUN, settings, answer);
+    admit_open::<K>(rec, host, image, "open", 0, settings, answer)
+}
+
+fn admit_open<K: Kind>(
+    rec: &mut Recorder,
+    host: &'static Host,
+    image: Admitted,
+    label: &str,
+    flags: u32,
+    settings: &[u8],
+    answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
+) -> Option<Instance<K>> {
+    let (mut inst, mut chain) = (None, None);
+    let mut need = rec.cross(label, ENTRY_OPEN, |lease| {
+        match image.open::<K>(host, settings.to_vec(), flags, lease) {
+            OpenAnswer::Done(status, opened) => {
+                inst = opened;
+                status
+            }
+            OpenAnswer::Chain(c) => {
+                chain = Some(c);
+                Status::NEED
+            }
+        }
+    });
+    for step in 1..=16 {
+        let Some(c) = chain.as_mut() else { break };
+        let results = answer(need);
+        let mut done = false;
+        need = rec.cross(&format!("{label}.{step}"), ENTRY_RESUME, |lease| {
+            match c.resume(results, lease) {
+                Resumed::Need => Status::NEED,
+                Resumed::Done(status, opened) => {
+                    done = true;
                     inst = opened;
                     status
                 }
-                OpenAnswer::Chain(c) => {
-                    chain = Some(c);
-                    Status::NEED
-                }
             }
         });
-        for step in 1..=16 {
-            let Some(c) = chain.as_mut() else { break };
-            let results = answer(&need);
-            let mut done = false;
-            need = cross(
-                log,
-                &format!("{label}.{step}"),
-                ENTRY_RESUME,
-                |lease| match c.resume(results, lease) {
-                    Resumed::Need => Status::NEED,
-                    Resumed::Done(status, opened) => {
-                        done = true;
-                        inst = opened;
-                        status
-                    }
-                },
-            );
-            if done {
-                chain = None;
-            }
+        if done {
+            chain = None;
         }
-        inst
-    };
-    open("check", OPEN_DRY_RUN, log);
-    open("open", 0, log)
+    }
+    inst
 }
 
 /// One async call over `bufs` and each NEED step after it (at most `steps`), every crossing recorded.
 #[allow(clippy::too_many_arguments)]
 fn chain<K: Kind>(
-    log: &mut String,
+    rec: &mut Recorder,
     label: &str,
     inst: &Instance<K>,
     slot: usize,
@@ -185,7 +202,7 @@ fn chain<K: Kind>(
     answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
 ) {
     let mut chain = None;
-    let mut need = cross(log, label, method(slot), |lease| {
+    let mut need = rec.cross(label, method(slot), |lease| {
         match inst.start(slot, bufs, pack, lease) {
             Started::Done(status) => status,
             Started::Need(c) => {
@@ -196,20 +213,17 @@ fn chain<K: Kind>(
     });
     for step in 1..=steps {
         let Some(c) = chain.as_mut() else { break };
-        let results = answer(&need);
+        let results = answer(need);
         let mut done = false;
-        need = cross(
-            log,
-            &format!("{label}.{step}"),
-            ENTRY_RESUME,
-            |lease| match c.resume(results, lease) {
+        need = rec.cross(&format!("{label}.{step}"), ENTRY_RESUME, |lease| {
+            match c.resume(results, lease) {
                 Resumed::Need => Status::NEED,
                 Resumed::Done(status, _) => {
                     done = true;
                     status
                 }
-            },
-        );
+            }
+        });
         if done {
             chain = None;
         }
@@ -240,9 +254,9 @@ pub fn export(
     mut answer: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> String {
     use busbar_plugin_sdk::export as kind;
-    let mut log = String::new();
-    let Some(inst) = admit::<kind::Marker>(&mut log, host, plugin, settings, &mut answer) else {
-        return log;
+    let mut rec = Recorder::new();
+    let Some(inst) = admit::<kind::Marker>(&mut rec, host, plugin, settings, &mut answer) else {
+        return rec.log;
     };
     for (n, d) in delivers.iter().enumerate() {
         let mut batch = Reply::new();
@@ -258,7 +272,7 @@ pub fn export(
             })
         };
         chain(
-            &mut log,
+            &mut rec,
             &format!("deliver.{n}"),
             &inst,
             kind::slot::deliver,
@@ -269,8 +283,7 @@ pub fn export(
         );
     }
     for (n, &(scope, snapshot)) in renders.iter().enumerate() {
-        cross(
-            &mut log,
+        rec.cross(
             &format!("render.{n}"),
             method(kind::slot::render),
             |lease| {
@@ -285,7 +298,7 @@ pub fn export(
             kind::pack::confirm(0, delivery, |c| f(c))
         };
         chain(
-            &mut log,
+            &mut rec,
             &format!("confirm.{n}"),
             &inst,
             kind::slot::confirm,
@@ -295,5 +308,5 @@ pub fn export(
             &mut answer,
         );
     }
-    log
+    rec.log
 }

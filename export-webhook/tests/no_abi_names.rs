@@ -110,7 +110,10 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
         match (c, look.next(), look.next()) {
             ('\n', _, _) => line += 1,
             ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
-            ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
+            ('/', Some('*'), _) => {
+                chars.next();
+                skip_block_comment(&mut chars, &mut line);
+            }
             ('"', _, _) => skip_string(&mut chars, &mut line, 0),
             ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
             ('\'', Some(_), Some('\'')) => {
@@ -129,13 +132,27 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                     word.push(c);
                 }
                 if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                    let mut look = chars.clone();
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while look.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    if look.peek() == Some(&'"') {
+                        look.next();
+                        chars = look;
+                        skip_string(&mut chars, &mut line, hashes);
+                        continue;
+                    }
+                    if hashes == 1
+                        && word == "r"
+                        && look.peek().is_some_and(|c| c.is_alphabetic() || *c == '_')
+                    {
+                        chars.next();
+                        word.clear();
+                        while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
+                            word.push(c);
+                        }
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -157,6 +174,24 @@ fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
         tail.push(c);
         if tail.ends_with(end) {
             return;
+        }
+    }
+}
+
+/// Past a possibly nested `/* ... */` block comment, counting lines.
+fn skip_block_comment(chars: &mut Chars<'_>, line: &mut usize) {
+    let mut depth = 1usize;
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => *line += 1,
+            '/' if chars.next_if_eq(&'*').is_some() => depth += 1,
+            '*' if chars.next_if_eq(&'/').is_some() => {
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -209,4 +244,14 @@ fn the_source_names_no_sdk_wire_path() {
         "the typed interface hides the wire:\n{}",
         found.join("\n")
     );
+}
+
+#[test]
+fn nested_block_comments_and_raw_identifiers_scan_cleanly() {
+    let hidden = scan("/* /* inner */ use busbar_plugin_sdk::records::Reply; */\n");
+    assert!(hidden.is_empty(), "{hidden:?}");
+    let exposed = scan("/* outer /* inner */ still */ use busbar_plugin_sdk::records::Reply;\n");
+    assert_eq!(exposed.len(), 1, "{exposed:?}");
+    let raw_ident = scan("let r#type = 1;\nuse busbar_plugin_sdk::records::Reply;\n");
+    assert_eq!(raw_ident.len(), 1, "{raw_ident:?}");
 }
