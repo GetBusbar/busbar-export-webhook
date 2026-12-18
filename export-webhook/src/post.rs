@@ -5,8 +5,8 @@
 //!
 //! The sink counts consumed records in the ACK prefix: delivered (2xx) and empty records. A permanent refusal is
 //! never acceptance: it stops the batch, and when it is the first record the answer is REFUSED with BUSBAR-7071,
-//! which core drops as `refused` and counts in `busbar_export_dropped_total` (after a delivered prefix the ACK
-//! covers only that prefix, and core offers the rest again under a fresh delivery id).
+//! leaving core to decide whether to drop the set or offer it to a successor binding. After a delivered prefix
+//! the ACK covers only that prefix, and core may offer the rest again under a fresh delivery id.
 //! A transport error or an HTTP 408, 425, 429 or 5xx stops the batch. Core owns backoff and retry decisions
 //! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
 //! to the suffix after a positive partial ACK.

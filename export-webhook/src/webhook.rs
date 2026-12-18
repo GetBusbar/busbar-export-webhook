@@ -91,7 +91,10 @@ impl Plugin for Webhook {
                 Some(why) => Some(why),
                 None => match &header.value {
                     Value::Secret(s) => {
-                        let value = cx.need(SecretHandle(s.n)).await.map_err(auth_lookup_fail)?;
+                        let value = cx
+                            .need(SecretHandle(u32::from(s.n.get())))
+                            .await
+                            .map_err(auth_lookup_fail)?;
                         (!config::value_builds(&value)).then_some(config::NOT_HTTP)
                     }
                     Value::Literal(_) => None,
@@ -194,7 +197,7 @@ fn auth_of(mut h: Header) -> Auth {
     Auth {
         name: h.name,
         source: match h.value {
-            Value::Secret(s) => Source::Handle(SecretHandle(s.n)),
+            Value::Secret(s) => Source::Handle(SecretHandle(u32::from(s.n.get()))),
             Value::Literal(text) => Source::Literal(text),
         },
     }
@@ -326,15 +329,15 @@ impl Webhook {
                 Ok(answer) => match post::verdict(answer.status) {
                     Verdict::Sent => (),
                     // A permanent refusal is not acceptance: the line is never counted as consumed. As the
-                    // first record it is refused to core (dropped as `refused`, counted); after a delivered
-                    // prefix only that prefix is acknowledged and core offers the rest again.
+                    // first record it is refused to core, which decides the final disposition.
+                    // After a delivered prefix only that prefix is acknowledged.
                     Verdict::Refused => {
                         let status = answer.status;
                         return post::stopped(i, || {
                             cx.services().log_error(
                                 level::WARN,
                                 post::NON_2XX,
-                                &crate::cold::dropped_text(&self.target.log, status),
+                                &crate::cold::refused_text(&self.target.log, status),
                             );
                             post::refused_fail(&self.target.log, status)
                         });

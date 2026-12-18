@@ -584,9 +584,9 @@ expect = { acked = 1 }
 [deliver.observe]
 seen = [{ op = "fetch", dest = "https://hooks.example/ingest" }]
 
-# former diagnostics.rs: a permanent drop warns once with a declared code and a masked target.
+# former diagnostics.rs: a permanent refusal warns once with a declared code and a masked target.
 [[deliver]]
-name = "a permanent drop warns with a declared code and a masked target"
+name = "a permanent refusal warns with a declared code and a masked target"
 settings = '{"url":"https://user:fixture@hooks.example/ingest?k=1#receiver-notes"}'
 [deliver.needs]
 fetch = [{ method = "POST", url = "https://hooks.example/ingest?k=1", status = 401 }]
@@ -598,4 +598,4 @@ expect = { refused = "R_DENIED" }
 [deliver.observe]
 undeclared_errors = 0
 only_logs = true
-logs = [{ level = "warn", contains = "request-log webhook https://***@hooks.example/***?*** answered status 401; this log was dropped", code = "BUSBAR-busbar-export-webhook-7071", count = 1 }]
+logs = [{ level = "warn", contains = "request-log webhook https://***@hooks.example/***?*** answered status 401; receiver refused this delivery", code = "BUSBAR-busbar-export-webhook-7071", count = 1 }]
