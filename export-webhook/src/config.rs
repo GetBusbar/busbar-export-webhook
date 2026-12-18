@@ -8,10 +8,12 @@
 //! Nothing here echoes the text it refused: a refusal names the field, never the value (the url and the header's
 //! value are credentials most often).
 
+use std::cell::Cell;
+
 use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// UTF-8 settings text in custody. Only immutable views leave the wrapper.
@@ -107,10 +109,13 @@ impl<'de> Deserialize<'de> for Value {
                 Ok(Value::Literal(s.into()))
             }
             fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Value, A::Error> {
-                Handle::deserialize(MapAccessDeserializer::new(m)).map(Value::Secret)
+                wrap_diag(
+                    BAD_SECRET_HANDLE,
+                    Handle::deserialize(MapAccessDeserializer::new(m)).map(Value::Secret),
+                )
             }
         }
-        d.deserialize_any(V)
+        wrap_diag(BAD_SECRET_HANDLE, d.deserialize_any(V))
     }
 }
 
@@ -137,12 +142,14 @@ impl<'de> Deserialize<'de> for HeaderIn {
                 f.write_str("a { name, value } object or a [name, value] pair")
             }
             fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<HeaderIn, A::Error> {
-                Header::deserialize(MapAccessDeserializer::new(m)).map(HeaderIn::Object)
+                wrap_diag(
+                    BAD_AUTH_HEADER,
+                    Header::deserialize(MapAccessDeserializer::new(m)).map(HeaderIn::Object),
+                )
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<HeaderIn, A::Error> {
                 use serde::de::Error;
-                let name = s
-                    .next_element::<String>()?
+                let name = wrap_diag(BAD_AUTH_HEADER, s.next_element::<String>())?
                     .ok_or_else(|| A::Error::invalid_length(0, &self))?;
                 let value = s
                     .next_element::<Value>()?
@@ -153,26 +160,123 @@ impl<'de> Deserialize<'de> for HeaderIn {
                 Ok(HeaderIn::Pair(name, value))
             }
         }
-        d.deserialize_any(V)
+        wrap_diag(BAD_AUTH_HEADER, d.deserialize_any(V))
     }
 }
 
 /// The bag as written, every accepted shape.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Bag {
     url: SecretText,
-    #[serde(default)]
     auth_header: Option<HeaderIn>,
-    #[serde(default, deserialize_with = "present_limit")]
     max_inflight_deliveries: Option<Option<u64>>,
-    #[serde(default, deserialize_with = "present_limit")]
     delivery_timeout_secs: Option<Option<u64>>,
 }
 
-/// Preserve a present null as `Some(None)`. A missing key takes the field's default.
-fn present_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
-    Option::<u64>::deserialize(d).map(Some)
+enum BagField {
+    Url,
+    AuthHeader,
+    MaxInflight,
+    DeliveryTimeout,
+}
+
+impl<'de> Deserialize<'de> for BagField {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct FieldVisitor;
+        impl Visitor<'_> for FieldVisitor {
+            type Value = BagField;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a settings key")
+            }
+            fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<BagField, E> {
+                match key {
+                    "url" => Ok(BagField::Url),
+                    "auth_header" => Ok(BagField::AuthHeader),
+                    "max_inflight_deliveries" => Ok(BagField::MaxInflight),
+                    "delivery_timeout_secs" => Ok(BagField::DeliveryTimeout),
+                    other => {
+                        set_diag_if_unset(UNKNOWN_KEY);
+                        Err(E::unknown_field(
+                            other,
+                            &[
+                                "url",
+                                "auth_header",
+                                "max_inflight_deliveries",
+                                "delivery_timeout_secs",
+                            ],
+                        ))
+                    }
+                }
+            }
+        }
+        d.deserialize_identifier(FieldVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bag {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct BagVisitor;
+        impl<'de> Visitor<'de> for BagVisitor {
+            type Value = Bag;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a request-log-webhook settings object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Bag, A::Error> {
+                use serde::de::Error;
+                let mut url: Option<SecretText> = None;
+                let mut auth_header: Option<Option<HeaderIn>> = None;
+                let mut max_inflight_deliveries: Option<Option<u64>> = None;
+                let mut delivery_timeout_secs: Option<Option<u64>> = None;
+
+                while let Some(key) = map.next_key::<BagField>()? {
+                    match key {
+                        BagField::Url => {
+                            if url.is_some() {
+                                set_diag_if_unset(DUPLICATE_KEY);
+                                return Err(A::Error::duplicate_field("url"));
+                            }
+                            url = Some(wrap_diag(BAD_URL, map.next_value())?);
+                        }
+                        BagField::AuthHeader => {
+                            if auth_header.is_some() {
+                                set_diag_if_unset(DUPLICATE_KEY);
+                                return Err(A::Error::duplicate_field("auth_header"));
+                            }
+                            auth_header = Some(wrap_diag(BAD_AUTH_HEADER, map.next_value())?);
+                        }
+                        BagField::MaxInflight => {
+                            if max_inflight_deliveries.is_some() {
+                                set_diag_if_unset(DUPLICATE_KEY);
+                                return Err(A::Error::duplicate_field("max_inflight_deliveries"));
+                            }
+                            max_inflight_deliveries =
+                                Some(wrap_diag(BAD_MAX_INFLIGHT, map.next_value())?);
+                        }
+                        BagField::DeliveryTimeout => {
+                            if delivery_timeout_secs.is_some() {
+                                set_diag_if_unset(DUPLICATE_KEY);
+                                return Err(A::Error::duplicate_field("delivery_timeout_secs"));
+                            }
+                            delivery_timeout_secs =
+                                Some(wrap_diag(BAD_DELIVERY_TIMEOUT, map.next_value())?);
+                        }
+                    }
+                }
+
+                let url = url.ok_or_else(|| {
+                    set_diag_if_unset(MISSING_URL);
+                    A::Error::missing_field("url")
+                })?;
+
+                Ok(Bag {
+                    url,
+                    auth_header: auth_header.flatten(),
+                    max_inflight_deliveries,
+                    delivery_timeout_secs,
+                })
+            }
+        }
+        d.deserialize_map(BagVisitor)
+    }
 }
 
 /// The bag parsed: what the instance runs on, and what an older shape needs converted.
@@ -189,15 +293,66 @@ pub struct Parsed {
     pub omit_unbuildable_header: bool,
 }
 
-/// What a bag that does not parse says (never the text it refused).
+/// What a malformed or non-object bag says (never the text it refused).
 const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
+const MISSING_URL: &str = "settings: missing required `url` field";
+const BAD_URL: &str = "settings: `url` must be a string";
+const BAD_AUTH_HEADER: &str =
+    "settings: invalid `auth_header` (must be null, `{ name, value }`, or `[name, value]`)";
+const BAD_SECRET_HANDLE: &str =
+    "settings: invalid `auth_header` value (must be `{\"$secret\": n}` with n in 1..=65535, or a string)";
+const BAD_DELIVERY_TIMEOUT: &str =
+    "settings: `delivery_timeout_secs` must be a non-negative integer or null";
+const BAD_MAX_INFLIGHT: &str =
+    "settings: `max_inflight_deliveries` must be a non-negative integer or null";
+const UNKNOWN_KEY: &str = "settings: unexpected key (accepted keys are `url`, `auth_header`, `delivery_timeout_secs`, `max_inflight_deliveries`)";
+const DUPLICATE_KEY: &str = "settings: duplicate key (accepted keys are `url`, `auth_header`, `delivery_timeout_secs`, `max_inflight_deliveries`)";
+
+std::thread_local! {
+    static PARSE_DIAG: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+fn set_diag_if_unset(msg: &'static str) {
+    PARSE_DIAG.with(|d| {
+        if d.get().is_none() {
+            d.set(Some(msg));
+        }
+    });
+}
+
+fn wrap_diag<T, E>(msg: &'static str, res: Result<T, E>) -> Result<T, E> {
+    if res.is_err() {
+        set_diag_if_unset(msg);
+    }
+    res
+}
+
+struct DiagGuard;
+
+impl Drop for DiagGuard {
+    fn drop(&mut self) {
+        PARSE_DIAG.with(|d| d.set(None));
+    }
+}
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
     if json::exceeds_max_depth(bytes, json::MAX_JSON_DEPTH) {
         return Err(NOT_SETTINGS);
     }
+    PARSE_DIAG.with(|d| d.set(None));
+    let _reset = DiagGuard;
     let mut decoded = SecureVec::zeroed(bytes.len());
-    let bag: Bag = json::from_slice_borrowed(bytes, &mut decoded).map_err(|_| NOT_SETTINGS)?;
+    let bag: Bag = match json::from_slice_borrowed(bytes, &mut decoded) {
+        Ok(bag) => bag,
+        Err(e) => {
+            let diag = PARSE_DIAG.with(|d| d.replace(None));
+            let syntax = matches!(e.classify(), json::Category::Syntax | json::Category::Eof);
+            if syntax && json::from_slice_borrowed::<IgnoredAny>(bytes, &mut decoded).is_err() {
+                return Err(NOT_SETTINGS);
+            }
+            return Err(diag.unwrap_or(NOT_SETTINGS));
+        }
+    };
     let pair = matches!(bag.auth_header, Some(HeaderIn::Pair(..)));
     let header = bag.auth_header.map(|h| match h {
         HeaderIn::Object(h) => h,
