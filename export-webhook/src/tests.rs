@@ -25,7 +25,21 @@ fn a_current_bag_is_not_older() {
     assert!(!p.rewrite);
     assert!(!p.omit_unbuildable_header);
     assert_eq!(p.url.as_str(), "https://h.example/x");
-    assert!(matches!(p.header, Some(Header { value: Value::Secret(h), .. }) if h.n == 1));
+    assert!(matches!(p.header, Some(Header { value: Value::Secret(h), .. }) if h.n.get() == 1));
+}
+
+#[test]
+fn both_header_shapes_enforce_the_secret_handle_range() {
+    for (n, valid) in [(0, false), (1, true), (65535, true), (65536, false)] {
+        let handle = format!(r#"{{"$secret":{n}}}"#);
+        for header in [
+            format!(r#"{{"name":"X-Key","value":{handle}}}"#),
+            format!(r#"["X-Key",{handle}]"#),
+        ] {
+            let bag = format!(r#"{{"url":"https://h.example","auth_header":{header}}}"#);
+            assert_eq!(config::parse(bag.as_bytes()).is_ok(), valid, "{header}");
+        }
+    }
 }
 
 #[test]
@@ -162,7 +176,14 @@ fn headers_that_cannot_be_sent_are_named() {
     );
     assert_eq!(config::unbuildable(&header("X-Key", lit("a\tb c"))), None);
     // A handle's bytes are judged only once known.
-    let handle = || header("X-Key", Value::Secret(config::Handle { n: 1 }));
+    let handle = || {
+        header(
+            "X-Key",
+            Value::Secret(config::Handle {
+                n: std::num::NonZeroU16::MIN,
+            }),
+        )
+    };
     assert_eq!(config::unbuildable(&handle()), None);
     assert!(config::value_builds(b"hello\tworld"));
     assert!(!config::value_builds(b"a\x7fb"));

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open with its secret NEED, every deliver, every refusal) was recorded from the image
+//! unstamped image (describe, check, open with its secret NEED, delivery and refusal) was recorded from the image
 //! before its port to the typed interface, and the image must answer exactly it. A changed byte fails here with the
 //! transcript.
 
@@ -70,14 +70,10 @@ const SETTINGS: [&str; 30] = [
     r#"[1]"#,
 ];
 
-/// One answer per NEED step, from `steps` in order (then a 200).
+/// One secret answer per NEED step, from `steps` in order.
 fn scripted(steps: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
     let mut steps = steps.into_iter();
-    move |_| {
-        steps
-            .next()
-            .unwrap_or_else(|| need_res(op::FETCH, 0, 200, b"", &[]))
-    }
+    move |_| steps.next().expect("unexpected NEED on an unstamped host")
 }
 
 #[test]
@@ -158,42 +154,6 @@ fn the_wire_is_the_recorded_golden() {
                 &[],
                 &[],
                 scripted(vec![answer.clone(), answer.clone(), answer]),
-            );
-        }
-    }
-    // Deliveries whose FETCH answers every way: 2xx, retryable, refused, errors.
-    let fetches: Vec<Vec<u8>> = vec![
-        need_res(op::FETCH, 0, 200, b"", &[]),
-        need_res(op::FETCH, 0, 204, b"", &[]),
-        need_res(op::FETCH, 0, 404, b"", &[]),
-        need_res(op::FETCH, 0, 429, b"", &[("Retry-After", b"30")]),
-        need_res(op::FETCH, 0, 503, b"", &[("retry-after", b" 7 ")]),
-        need_res(op::FETCH, 0, 500, b"", &[("Retry-After", b"soon")]),
-        need_res(op::FETCH, 1, 0, b"", &[]),
-        need_res(op::FETCH, 2, 0, b"", &[]),
-        need_res(op::FETCH, 3, 0, b"", &[]),
-        need_res(op::FETCH, 4, 0, b"", &[]),
-        need_res(op::FETCH, 5, 0, b"", &[]),
-        need_res(op::FETCH, 6, 0, b"", &[]),
-        need_res(op::FETCH, 7, 0, b"", &[]),
-    ];
-    for first in &fetches {
-        for second in &fetches[..4] {
-            wire += &golden::export(
-                &HOST,
-                GOLDEN_STEPS,
-                plugin,
-                br#"{"url":"https://u:p@h.example/x","auth_header":{"name":"X-Key","value":{"$secret":1}}}"#,
-                &delivers[..3],
-                &[],
-                &[],
-                scripted(vec![
-                    need_res(op::SECRET, 0, 0, b"tok", &[]),
-                    need_res(op::SECRET, 0, 0, b"tok", &[]),
-                    first.clone(),
-                    second.clone(),
-                    need_res(op::FETCH, 0, 200, b"", &[]),
-                ]),
             );
         }
     }

@@ -22,9 +22,9 @@ at the pin); change them there, not here.
 ## This repo tests itself against busbar
 
 Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
-strict Clippy, dependency checks and this repository's ordinary Rust tests. The tests load the
-actual linked door and the freshly built library through the public plugin loader. CI exports the
-absolute library path as `BUSBAR_PLUGIN_CDYLIB`; a missing library fails the tests.
+strict Clippy, dependency checks and this repository's ordinary Rust tests. The Rust tests exercise
+the linked plugin. A separate, required conformance run loads the release library through Busbar's
+plugin loader and exercises describe, open and delivery. A missing or unloadable library fails that run.
 
 Keep product assertions in this repository. Exercise both actual loading paths and retain negative
 cases that distinguish a refused input or failed operation from success. There is no shared kind
@@ -36,11 +36,18 @@ this does not make the two complete dependency graphs or every resolved version 
 
 ## Before you open a pull request
 
+Run both suites on Linux with `busbar-plugin-conformance` from the pinned Busbar revision on `PATH`.
+Run conformance immediately after the release build so the runner sees the `dropped-in` artifact.
+
 ```bash
+set -e
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked -p busbar-export-webhook-plugin --lib --features dropped-in
-BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_export_webhook_plugin.so" cargo test --release --workspace --locked
+BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_export_webhook_plugin.so"
+busbar-plugin-conformance --image "$BUSBAR_PLUGIN_CDYLIB" --kind export \
+  --cases testing/conformance/cases.toml --out target/conformance
+cargo test --release --workspace --locked
 ```
 
 The README's Tests section names any live backend the full suite needs. Add or update

@@ -60,10 +60,10 @@ pub(crate) fn refused_fail(target: &str, status: u16) -> Fail {
     .with_error(NON_2XX)
 }
 
-/// The log line for a dropped batch.
+/// The receiver's refusal precedes core's decision about the batch.
 #[cold]
-pub(crate) fn dropped_text(target: &str, status: u16) -> String {
-    format!("request-log webhook {target} answered status {status}; this log was dropped")
+pub(crate) fn refused_text(target: &str, status: u16) -> String {
+    format!("request-log webhook {target} answered status {status}; receiver refused this delivery")
 }
 
 /// The Fail a failed step carries. The text names the target only as the log lines do (masked).

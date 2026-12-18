@@ -13,7 +13,7 @@
 //! `busbar.export.idempotency.v1`, a zero byte, and the canonical FETCH URL). A 2xx is the receiver's receipt
 //! (ACCEPTED, the default custody). The ACK counts the consumed prefix (delivered and empty records). Any other
 //! status outside 408, 425, 429 and 5xx is a permanent refusal: it stops the batch and, as the first record, is
-//! answered REFUSED with BUSBAR-7071 (core drops it as `refused` and counts it); it is never acknowledged.
+//! answered REFUSED with BUSBAR-7071. Core decides whether to drop it or offer it to a successor binding.
 //! Core keeps the ID for a whole-set retry and offers a partial ACK's suffix under a fresh ID when attempts
 //! remain.
 //! A retryable HTTP status and any valid `Retry-After` delta-seconds reach core as failure facts only when the
