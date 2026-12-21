@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! "POST every request line to a URL you run": the linked image, driven through its real entries on a stamped
-//! deployment with a host whose HMAC answers, is handed N request-log lines over several deliveries. Every FETCH
-//! NEED it makes is decoded as core's need router decodes it and answered 200 by a recording receiver. The receiver
-//! must hold exactly the N lines, in order, none dropped and none repeated, each one a POST to the configured URL
-//! carrying the configured auth header (its secret value as resolved) and its own scoped `Idempotency-Key`; and
-//! each delivery is acknowledged whole.
-//!
-//! The FETCH golden also runs here. The deployment id is process-wide and keep-once, so this
-//! stamped binary stays separate from the unstamped wire golden.
+//! End-to-end stamped-deployment delivery tests and FETCH golden verification.
+//! Kept separate from `wire_golden` because the process-wide deployment ID is set-once.
 
 mod golden;
 
@@ -23,8 +16,7 @@ use busbar_plugin_sdk::records::{tag, Records};
 use busbar_plugin_sdk::typed::egress;
 use golden::{need_res, Deliver};
 
-/// A stand-in keyed MAC (not HMAC-SHA256; the sink only needs the host's answer): a function of the key and the
-/// concatenated parts, so any cut of the message gives one tag.
+/// Deterministic stand-in keyed MAC over concatenated parts.
 fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
     let message = parts.iter().flat_map(|part| part.iter().copied());
@@ -40,7 +32,6 @@ fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
-/// The host's crypto: HMAC answers (the stand-in above); nothing else is served.
 struct MacOnly;
 
 impl HostCrypto for MacOnly {
@@ -65,10 +56,8 @@ const URL: &str = "https://receiver.example/ingest";
 const SETTINGS: &str = r#"{"url":"https://receiver.example/ingest","auth_header":{"name":"X-Receiver-Key","value":{"$secret":1}}}"#;
 const AUTH_NAME: &str = "x-receiver-key";
 const AUTH_VALUE: &[u8] = b"receiver-token-7f3a";
-/// The `logs` stream.
 const LOGS: u32 = 1;
 
-/// One request the receiver got.
 struct Posted {
     method: String,
     url: String,
@@ -86,7 +75,6 @@ impl Posted {
     }
 }
 
-/// One request-log line per served request.
 fn request_line(k: usize) -> Vec<u8> {
     format!(
         r#"{{"request_id":"req-{k:04}","method":"GET","path":"/v1/items/{k}","status":200,"duration_ms":{}}}"#,
@@ -106,7 +94,6 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The final status and unmodified answer bytes (hex) after all NEEDs of `deliver.{n}`.
 fn delivery_result(log: &str, n: usize) -> &str {
     let label = format!("deliver.{n}");
     let step = format!("deliver.{n}.");
@@ -134,7 +121,6 @@ fn delivered(log: &str, n: usize) -> (u32, Option<u64>) {
 #[test]
 fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
     set_deployment(DEPLOYMENT);
-    // N = 44 request lines over three deliveries (one of a single line, one longer than any golden chain).
     let lines: Vec<Vec<u8>> = (0..44).map(request_line).collect();
     let batches: [(u64, &[Vec<u8>]); 3] = [
         (0x29, &lines[..3]),
@@ -156,7 +142,6 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
         })
         .collect();
 
-    // The receiver: every FETCH answered 200 and recorded; the secret answered with the operator's value.
     let mut posted: Vec<Posted> = Vec::new();
     let mut secrets = 0;
     let log = golden::export(
@@ -206,7 +191,6 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
         },
     );
 
-    // Every delivery is acknowledged whole.
     for (n, (_, batch)) in batches.iter().enumerate() {
         assert_eq!(
             delivered(&log, n),
@@ -214,10 +198,9 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
             "deliver.{n} answers OK and ACKs all its lines:\n{log}"
         );
     }
-    // The open and each delivery resolved the secret (it is never held).
+    // Open and each delivery re-resolve the secret; it is never cached.
     assert_eq!(secrets, 1 + batches.len());
 
-    // Exactly N POSTs, carrying exactly the N lines in order: none dropped, none repeated.
     assert_eq!(posted.len(), lines.len(), "one POST per request line");
     let bodies: Vec<&[u8]> = posted.iter().map(|p| p.body.as_slice()).collect();
     let want: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
@@ -227,7 +210,6 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
     distinct.dedup();
     assert_eq!(distinct.len(), lines.len(), "no line twice");
 
-    // Each one a POST to the configured URL with the configured auth header and its own scoped key.
     let prefix = hex(&mac(
         &DEPLOYMENT,
         &[&b"busbar.export.idempotency.v1\0"[..], URL.as_bytes()],
@@ -402,7 +384,6 @@ fn fetch_outcomes_match_the_wire_golden() {
             lines: &[last],
         },
     ];
-    // Each label names the final wire answer when this FETCH is the first record.
     let fetches = [
         ("ack1", need_res(op::FETCH, 0, 200, b"", &[])),
         ("ack1", need_res(op::FETCH, 0, 204, b"", &[])),
@@ -431,7 +412,7 @@ fn fetch_outcomes_match_the_wire_golden() {
         for (second_result, second) in &fetches[..4] {
             let mut script = vec![(lines[0], first)];
             let expected = if *first_result == "ack1" {
-                // The empty middle record counts toward the prefix without a POST.
+                // Empty middle record counts toward the ACK prefix without a POST.
                 script.push((lines[2], second));
                 script.push((last, &fetches[0].1));
                 let prefix = if *second_result == "ack1" {
@@ -441,7 +422,6 @@ fn fetch_outcomes_match_the_wire_golden() {
                 };
                 [prefix, "ack0", "ack1"]
             } else {
-                // The first delivery stopped. The next FETCH belongs to the independent last delivery.
                 script.push((last, second));
                 [*first_result, "ack0", *second_result]
             };

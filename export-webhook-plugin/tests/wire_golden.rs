@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! unstamped image (describe, check, open with its secret NEED, delivery and refusal) was recorded from the image
-//! before its port to the typed interface, and the image must answer exactly it. A changed byte fails here with the
-//! transcript.
+//! Pins every unstamped wire crossing against `wire_golden.txt` byte for byte.
 
 mod golden;
 
@@ -13,7 +10,7 @@ use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, St
 use busbar_plugin_sdk::need::op;
 use golden::{need_res, Deliver};
 
-/// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
+/// Rejects all crypto calls so transcripts do not depend on keys or randomness.
 struct NoCrypto;
 
 impl HostCrypto for NoCrypto {
@@ -33,10 +30,8 @@ impl HostCrypto for NoCrypto {
 
 static HOST: Host = host::<NoCrypto>();
 
-/// The NEED steps each recorded call follows at most.
 const GOLDEN_STEPS: usize = 16;
 
-/// Settings: current, legacy-shaped and invalid.
 const SETTINGS: [&str; 30] = [
     r#"{"url":"https://h.example/x"}"#,
     r#"{"url":"https://user:pw@h.example/x?q=1"}"#,
@@ -70,7 +65,6 @@ const SETTINGS: [&str; 30] = [
     r#"[1]"#,
 ];
 
-/// One secret answer per NEED step, from `steps` in order.
 fn scripted(steps: Vec<Vec<u8>>) -> impl FnMut(&[u8]) -> Vec<u8> {
     let mut steps = steps.into_iter();
     move |_| steps.next().expect("unexpected NEED on an unstamped host")
@@ -113,7 +107,6 @@ fn the_wire_is_the_recorded_golden() {
         },
     ];
     let mut wire = String::new();
-    // Every settings bag, its secret (if any) resolving to a good value.
     for settings in SETTINGS {
         wire += &golden::export(
             &HOST,
@@ -126,7 +119,6 @@ fn the_wire_is_the_recorded_golden() {
             |_| need_res(op::SECRET, 0, 0, b"s3cret-token", &[]),
         );
     }
-    // The secret at open: a value that cannot be a header, each way the lookup fails, an empty value.
     let header =
         br#"{"url":"https://h.example/x","auth_header":{"name":"X-Key","value":{"$secret":1}}}"#;
     let legacy_omit = br#"{"url":"https://h.example","auth_header":["X-Key",{"$secret":3}],"max_inflight_deliveries":4}"#;

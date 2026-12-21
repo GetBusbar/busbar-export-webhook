@@ -1,8 +1,6 @@
-//! Dependency policy (Aikido 66266449): no lockfile of this repository may resolve
-//! `pin-project-lite` below 0.2.19.
+//! Policy test: every lockfile must resolve `pin-project-lite` >= 0.2.19.
 
-// Compare only against a stable SemVer floor. Build metadata has no precedence, and a
-// prerelease sorts below the stable version with the same major, minor and patch.
+// SemVer floor check: build metadata has no precedence, prereleases sort below stable.
 fn meets_minimum(version: &str) -> bool {
     fn valid_identifiers(s: &str, prerelease: bool) -> bool {
         s.split('.').all(|id| {

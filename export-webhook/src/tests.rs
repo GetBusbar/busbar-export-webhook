@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The sink's own logic, judged without a host: the settings grammar and its refusals, the target, the lines, the
-//! verdict table and the answer. What needs a host (describe, `open`, `check`, `deliver` over FETCH, the migrate
-//! answer) runs from `testing/conformance/cases.toml` against the built image.
-
 use crate::config::{self, Header, Value};
 use crate::migrate;
 use crate::post::{self, Verdict};
@@ -200,7 +196,7 @@ fn headers_that_cannot_be_sent_are_named() {
         Some(config::NOT_HTTP)
     );
     assert_eq!(config::unbuildable(&header("X-Key", lit("a\tb c"))), None);
-    // A handle's bytes are judged only once known.
+    // Handles are validated only after secret resolution.
     let handle = || {
         header(
             "X-Key",
@@ -250,14 +246,12 @@ fn reserved_header_names_are_case_insensitive_and_conditional_on_basic() {
 fn a_userinfo_becomes_basic_and_leaves_the_url() {
     let t = target::parse("HTTPS://user:p%40ss@hooks.example:8443/a/b?q=1#readme").expect("target");
     assert_eq!(t.url.as_str(), "https://hooks.example:8443/a/b?q=1");
-    // base64("user:p@ss")
     assert_eq!(t.basic.as_deref(), Some(&b"Basic dXNlcjpwQHNz"[..]));
     assert_eq!(t.log, "https://***@hooks.example:8443/***?***");
     assert!(target::parse("https://hooks.example/")
         .expect("t")
         .basic
         .is_none());
-    // An empty username with a password still sends `:password`.
     let t = target::parse("https://:pw@h.example/").expect("target");
     assert_eq!(t.basic.as_deref(), Some(&b"Basic OnB3"[..]));
 }
@@ -276,7 +270,6 @@ fn a_fragment_leaves_the_normalized_path_and_query_intact() {
 #[test]
 fn basic_credentials_are_sent_as_decoded_or_refused() {
     use base64::Engine as _;
-    // Refused (was fail-open 1.5.5 parity, flipped by ruling R2): non-UTF-8 half, `:` in the user name, controls.
     for url in [
         "https://%FF:pw@h.example/",
         "https://user:%FF@h.example/",
@@ -289,8 +282,6 @@ fn basic_credentials_are_sent_as_decoded_or_refused() {
         assert_eq!(target::parse(url).err(), Some(target::CREDENTIAL), "{url}");
     }
     assert!(!target::CREDENTIAL.contains("h.example"));
-    // Leading or trailing C0 controls and spaces are trimmed as the URL parser trims them: they are not part
-    // of the scheme or the userinfo.
     for url in [
         " https://user:pw@h.example",
         "https://user:pw@h.example\n",
@@ -381,7 +372,6 @@ fn log_names_hide_the_path_query_and_userinfo() {
     );
 }
 
-/// A delivered batch as the host writes it: one generic `TEXT` record per line, the body exactly the line.
 fn records(lines: &[&[u8]]) -> Vec<u8> {
     let mut batch = Vec::new();
     for line in lines {
@@ -394,14 +384,12 @@ fn records(lines: &[&[u8]]) -> Vec<u8> {
     batch
 }
 
-/// Every record's body, read in place.
 fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
     Lines::new(batch)
         .map(|line| line.map_err(post::bad_line))
         .collect()
 }
 
-/// The `Idempotency-Key` of line `i`, as `deliver` builds it.
 fn key(prefix: &[u8; 16], delivery: u64, i: u32) -> String {
     let mut key = post::DeliveryKey::new(&post::hex_prefix(prefix), delivery);
     std::str::from_utf8(key.line(i)).unwrap().to_owned()
@@ -415,7 +403,6 @@ fn records_keep_order_and_an_empty_batch_has_none() {
     assert!(read_lines(b"").expect("empty").is_empty());
 }
 
-/// A newline byte in a value does not end the line: the record is the line.
 #[test]
 fn a_newline_inside_a_record_is_not_a_line_break() {
     let lines: [&[u8]; 2] = [b"{\"m\":\"a\nb\"}", b"\n\n"];
@@ -439,7 +426,6 @@ fn a_record_that_is_not_text_or_does_not_frame_is_refused_whole() {
     assert!(post::check(Lines::new(&records(&[b"one", b"two"])), 2).is_ok());
 }
 
-/// export 4.0: `deliver` states its line count, and a batch that holds another number is refused whole.
 #[test]
 fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
     use busbar_plugin_sdk::fail::refused;
@@ -456,8 +442,6 @@ fn a_batch_that_disagrees_with_its_stated_line_count_is_refused_whole() {
     assert!(post::check(Lines::new(&[]), 1).is_err());
 }
 
-/// PIN: the lines of a batch of three records with no newline in a value, and the `Idempotency-Key` each line is
-/// posted under.
 const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]}"#];
 
 #[test]
@@ -479,7 +463,6 @@ fn pinned_lines_and_keys_of_a_clean_batch() {
     assert_eq!(posted, want);
 }
 
-/// A stand-in keyed MAC for unit tests (the host's HMAC-SHA256 serves `deliver`).
 fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
     let mut state = [0x9e37_79b9_7f4a_7c15u64; 4];
     for (n, byte) in key.iter().copied().chain([0xff]).chain(data).enumerate() {
@@ -509,8 +492,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// DES-347 r3 §2 with PM amendment B (2026-11-17): `Idempotency-Key` is
-/// `hex(trunc16(HMAC-SHA256(deployment_id, "busbar.export.idempotency.v1" 0x00 url)))-hex(delivery)-line`.
 #[test]
 fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
     let prefix =
@@ -536,7 +517,6 @@ fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
     }
 }
 
-/// The same forced delivery id under two deployments, or two destinations, gives distinct keys.
 #[test]
 fn keys_are_scoped_by_deployment_and_destination() {
     let scoped = |deployment, url| {
@@ -549,7 +529,6 @@ fn keys_are_scoped_by_deployment_and_destination() {
     assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
 }
 
-/// The key omits the raw deployment ID and its hex encoding.
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
     let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).unwrap();
@@ -559,8 +538,6 @@ fn the_key_does_not_carry_the_deployment_id() {
     assert!(!key.contains(std::str::from_utf8(&DEPLOYMENT_A).unwrap()));
 }
 
-/// §2.1: while the deployment id is unreadable, `deliver` answers F_BUSY with Retry-After 1 s and
-/// sends nothing; it never falls back to the bare delivery.
 #[test]
 fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
     use busbar_plugin_sdk::fail::{fact, failed};
@@ -575,7 +552,6 @@ fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
     assert!(!fail.text().contains("deployment-id"));
 }
 
-/// A failing host MAC refuses the delivery; it never sends an unscoped key.
 #[test]
 fn a_failed_mac_never_sends_an_unscoped_key() {
     let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
@@ -684,7 +660,6 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_sdk::fail::{fact, failed};
     let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
     let stop = || post::upstream_fail("https://h.example", 429, &after);
-    // An empty prefix returns the stop's failure and the receiver's facts.
     let Err(fail) = post::stopped(0, stop) else {
         panic!("a stop before the first line is the stop's Fail");
     };
@@ -697,7 +672,6 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
-    // After a partial delivery the failure is never built.
     let partial = post::stopped(3, || panic!("a partial ACK needs no failure"));
     assert_eq!(partial.expect("a taken prefix"), 3);
 }
@@ -799,8 +773,6 @@ fn limits_map_the_1x_keys_into_core_words() {
     assert!(l(r#"{"url":"https://h","max_inflight_deliveries":65536}"#).is_err());
 }
 
-/// C-ERRORS: `docs/diagnostics.json` states every declared error number under this plugin's stamp name, and no
-/// live number the plugin does not declare (a retired number is the file's alone).
 #[test]
 fn diagnostics_json_matches_the_declared_error_numbers() {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
