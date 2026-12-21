@@ -775,7 +775,7 @@ fn limits_map_the_1x_keys_into_core_words() {
 
 #[test]
 fn diagnostics_json_matches_the_declared_error_numbers() {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
     let file =
         json::parse_typed(include_bytes!("../../docs/diagnostics.json")).expect("the file is JSON");
     let mut live = Vec::new();
