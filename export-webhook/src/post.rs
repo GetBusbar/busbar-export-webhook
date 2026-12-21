@@ -1,37 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What becomes of a batch: the lines, the verdict on each POST's answer, and the answer `deliver` gives core.
-//!
-//! The sink counts consumed records in the ACK prefix: delivered (2xx) and empty records. A permanent refusal is
-//! never acceptance: it stops the batch, and when it is the first record the answer is REFUSED with BUSBAR-7071,
-//! leaving core to decide whether to drop the set or offer it to a successor binding. After a delivered prefix
-//! the ACK covers only that prefix, and core may offer the rest again under a fresh delivery id.
-//! A transport error or an HTTP 408, 425, 429 or 5xx stops the batch. Core owns backoff and retry decisions
-//! (IF §12.3). It increments `attempt` on a resend, keeping the ID for the whole set and assigning a fresh ID
-//! to the suffix after a positive partial ACK.
+//! Batch validation, idempotency key derivation, and HTTP response classification.
 
 use busbar_plugin_sdk::typed::export::Lines;
 use busbar_plugin_sdk::typed::{fact, failed, Fail, SecureVec};
 
 pub(crate) use crate::cold::{bad_line, refused_fail, step_fail};
 
-/// BUSBAR-7070: the host refused the target.
 pub(crate) const DISABLED: u16 = 7070;
-/// BUSBAR-7071: the receiver refused a line with a status that will not pass; the batch is refused to core.
 pub const NON_2XX: u16 = 7071;
-/// BUSBAR-7072: a transport failure.
 pub(crate) const TRANSPORT_ERROR: u16 = 7072;
-/// The error numbers this plugin may raise (D_ERRORS, strictly ascending).
+/// Declared diagnostic error numbers in strictly ascending order.
 pub const ERRORS: &[u16] = &[DISABLED, NON_2XX, TRANSPORT_ERROR];
 
-/// Every POST is a status-only FETCH (`step::fetch_status`, core 3.0): the host returns the status and
-/// headers and closes the connection without reading the response body. The status-only request
-/// sets `max_body` to 0.
+/// Status-only FETCH (`max_body = 0`): host returns response head without reading the body.
 pub const RESPONSE_CAP: u64 = 0;
 
-/// A batch that cannot be read to its end, or that does not hold the `lines` lines core stated on the call
-/// (export 4.0), is refused whole, before a line of it is POSTed.
+/// Refuses the entire batch before posting if framing is invalid or line count mismatches.
 pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
     let mut found = 0u64;
     for line in batch {
@@ -44,7 +30,6 @@ pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The HMAC domain and its zero-byte separator (DES-347 r3 §2).
 const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
@@ -64,9 +49,7 @@ pub fn hex_prefix(prefix: &[u8; 16]) -> [u8; 32] {
     hex
 }
 
-/// The `Idempotency-Key` of every line of delivery `delivery`: 32 hex prefix digits, a dash, 16 hex delivery
-/// digits, a dash, and up to 10 decimal line digits. `(delivery, i)` stays stable on a whole-set resend. The
-/// prefix scopes it to one deployment and one destination. The line index is encoded in place.
+/// In-place buffer for `<32-hex-prefix>-<16-hex-delivery>-<decimal-line>` (max 60 bytes).
 pub struct DeliveryKey([u8; 60]);
 
 impl DeliveryKey {
@@ -88,11 +71,8 @@ impl DeliveryKey {
     }
 }
 
-/// Derive the instance's key prefix over the domain, zero byte and canonical FETCH destination (DES-347 r3 §2,
-/// PM amendment B). `mac_prefix` returns the first 16 bytes of the host's HMAC-SHA256 over those borrowed parts.
-///
-/// While the deployment id is unreadable (boot steps 2a/2b, `--check-config`), the answer is F_BUSY with
-/// Retry-After 1 s (§2.1).
+/// Derives the 16-byte destination-scoped prefix via host HMAC-SHA256; returns `F_BUSY` with
+/// `Retry-After: 1` while the deployment ID is unstamped.
 pub fn prefix_for(
     deployment: Option<[u8; 16]>,
     mac_prefix: impl FnOnce(&[u8], &[&[u8]]) -> Option<[u8; 16]>,
@@ -113,18 +93,14 @@ pub fn prefix_for(
     })
 }
 
-/// What the receiver's answer means for one line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Verdict {
-    /// 2xx: the receiver took it.
     Sent,
-    /// A status that will not pass on a resend: the batch stops and is refused to core (BUSBAR-7071).
     Refused,
-    /// A retryable status (408, 425, 429, 5xx) stops the batch.
     Retry,
 }
 
-/// The `Retry-After` header as delta-seconds: ASCII digits with optional surrounding HTTP whitespace.
+/// Parses `Retry-After` delta-seconds (ASCII digits with optional HTTP OWS).
 fn retry_after(headers: &[(String, SecureVec)]) -> Option<u64> {
     let (_, value) = headers
         .iter()
@@ -144,14 +120,11 @@ pub fn verdict(status: u16) -> Verdict {
     }
 }
 
-/// A stopped batch's failure carries the receiver's status and any delta-seconds for core's retry policy. It is
-/// built only when core will read it (see `stopped`).
 pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)]) -> Fail {
     crate::cold::upstream_fail(target, status, retry_after(headers))
 }
 
-/// A batch that stops before consuming a record answers the failure and its facts; after a partial delivery the
-/// host consumes only the acknowledged count (answered), so the failure is never built.
+/// Returns the partial ACK count if any records were consumed; builds `fail` only when `accepted == 0`.
 pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<u64, Fail> {
     if accepted == 0 {
         Err(fail())

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The target URL, read by the WHATWG parser: where each line is POSTed, the `Authorization: Basic` a userinfo
-//! becomes (the userinfo never rides in the URL), the ambiguous-URL refusal, and the masked name the sink's own
-//! log lines give it.
+//! Target URL parsing, `Authorization: Basic` extraction, ambiguity checks, and log masking.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -14,25 +12,19 @@ use url::{Position, Url};
 
 use crate::config::SecretText;
 
-/// A target that is usable.
 pub struct Target {
-    /// The URL without userinfo or a fragment: what the FETCH names.
+    /// Normalized URL stripped of userinfo and fragment.
     pub url: SecretText,
-    /// `Basic <base64>` from the userinfo, when it carries one.
+    /// `Basic <base64>` derived from URL userinfo, if present.
     pub basic: Option<SecureVec>,
-    /// The target as log lines name it: no userinfo, path or query text.
+    /// Masked URL safe for logs (no userinfo, path, or query text).
     pub log: String,
 }
 
-/// Why a URL is refused (the words never carry the URL's text): not a URL, or not `http`/`https`.
 pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
-/// Why a URL with a literal `@` is refused.
 pub const AMBIGUOUS: &str = "settings.url is ambiguous: a literal `@` must be in an http:// or https:// authority; percent-encode the credential";
-/// Why a userinfo is refused: it cannot be an `Authorization: Basic` credential as written (the words never carry it).
 pub const CREDENTIAL: &str = "settings.url userinfo cannot be sent as an Authorization: Basic credential as written (RFC 7617: no ':' in the user name, no control characters, UTF-8); percent-encode it correctly or remove it";
 
-/// A usable target as a log line names it: scheme, a masked userinfo, host and port; a path other than `/` is
-/// `/***`, a query `?***`, a fragment is dropped.
 fn masked(u: &Url) -> String {
     let mut out = format!("{}://", u.scheme());
     if !u.username().is_empty() || u.password().is_some() {
@@ -51,15 +43,12 @@ fn masked(u: &Url) -> String {
     out
 }
 
-/// The `authorization` value a userinfo becomes: `Basic ` and the padded standard base64 of `user:password`, each
-/// percent-decoded. `Ok(None)` when the URL carries no userinfo. A userinfo that cannot be sent as written (a half
-/// that is not UTF-8, a `:` in the decoded username, any ASCII control) is refused, never dropped or shortened
-/// (RFC 7617).
+/// Converts URL userinfo to `Basic <base64>`, failing closed on RFC 7617 violations.
 fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
     if u.username().is_empty() && u.password().is_none() {
         return Ok(None);
     }
-    // The percent-encoded lengths bound the decoded bytes. Keep the pair in one allocation.
+    // Percent-encoded lengths bound the decoded bytes; keep the pair in one allocation.
     let password = u.password().unwrap_or_default();
     let capacity = u
         .username()
@@ -81,9 +70,9 @@ fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
     Ok(Some(value))
 }
 
-/// Append the percent-decoded `text` into custody (the sdk's decoder returns wiped buffers). The appended bytes
-/// must be UTF-8 and free of ASCII controls (and, for the username, of `:`); otherwise they are wiped and the
-/// credential is refused.
+/// Percent-decodes `text` into wiping custody via the SDK decoder.
+///
+/// Refuses non-UTF-8 bytes, ASCII controls, and `:` in usernames per RFC 7617.
 fn append_decoded(pair: &mut SecureVec, text: &str, username: bool) -> Result<(), &'static str> {
     let decoded = codec::percent_decode_lossy(text.as_bytes(), false);
     if std::str::from_utf8(&decoded).is_err()
@@ -96,15 +85,14 @@ fn append_decoded(pair: &mut SecureVec, text: &str, username: bool) -> Result<()
     Ok(())
 }
 
-/// Raw tab, CR or LF in an authority holding userinfo: the URL parser would silently drop them.
+/// Rejects raw tab/CR/LF in userinfo before WHATWG parsing silently drops them.
 fn dropped_control_in_userinfo(text: &str) -> bool {
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 
-/// Explicit empty userinfo (`https://@host/` or `https://:@host/`): WHATWG URL parsing strips it,
-/// which would silently downgrade a credentialed webhook URL to an unauthenticated request.
+/// Rejects empty userinfo (`https://@host/` or `https://:@host/`) before WHATWG strips it.
 fn empty_userinfo_in_authority(text: &str) -> bool {
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
@@ -130,8 +118,7 @@ fn ambiguous_as_written(text: &str) -> bool {
 }
 
 pub fn parse(text: &str) -> Result<Target, &'static str> {
-    // The WHATWG parser strips leading and trailing C0 controls and spaces first. Do the same before the
-    // as-written checks, so that such a byte is not read as part of the scheme or the userinfo.
+    // Match WHATWG's leading/trailing C0/space trim before running as-written checks.
     let text = text.trim_matches(|c: char| c <= ' ');
     if ambiguous_as_written(text) {
         return Err(AMBIGUOUS);
@@ -156,8 +143,7 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
             masked(&u),
         ))
     };
-    // Adopt the serialization even on refusal so the buffer is wiped. If anything is removed,
-    // retain only a destination-sized buffer and let the original allocation drop.
+    // Move serialized URL into wiping custody even on refusal; shrink if userinfo/fragment stripped.
     let url = SecureVec::from(String::from(u).into_bytes());
     let (userinfo, host, end, basic, log) = parts?;
     let basic = basic?;

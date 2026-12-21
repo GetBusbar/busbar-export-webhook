@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The instance: `open` (with its own conversion), `check`, `describe` and `deliver`.
-
 use busbar_plugin_sdk::host::{level, Digest, Hash, HostExt};
 use busbar_plugin_sdk::typed::export::{Batch, Delivery, Export, ExportDescribe, Receipt, Stream};
 use busbar_plugin_sdk::typed::{
@@ -16,42 +14,37 @@ use crate::migrate::{self, Settled};
 use crate::post::{self, Verdict};
 use crate::target::{self, Target};
 
-/// The settings schema: every shape `check` accepts (current, and 1.x's limits keys and header pair).
 const SCHEMA: &str = include_str!("../settings.schema.json");
 
-/// Where the header's value comes from on each delivery.
 enum Source {
-    /// The operator's secret reference: fetched per delivery, never held.
+    /// Resolved per delivery via `NEED`, never cached.
     Handle(SecretHandle),
-    /// A 1.x literal (an unstamped boot, until core lifts it).
+    /// Legacy 1.x literal awaiting host lift.
     Literal(SecretText),
 }
 
 struct Auth {
-    /// Lower-cased, as the request's field block is.
+    /// Lower-cased HTTP header name.
     name: String,
     source: Source,
 }
 
-/// One opened instance.
+/// Opened `request-log-webhook` export plugin instance.
 pub struct Webhook {
     target: Target,
     auth: Option<Auth>,
     settled: Mutex<Option<Settled>>,
-    /// The `Idempotency-Key` prefix, once the deployment id is readable.
     prefix: std::sync::OnceLock<[u8; 32]>,
-    /// What `open` read, for `opened` (which holds the open-time NEED) to convert.
+    /// Deferred from `open` to `opened`, where the open-time secret `NEED` can run.
     stash: Option<(Parsed, Option<String>)>,
 }
 
-/// A refusal of the settings: the field is named, the value never.
 fn config_refused(words: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, words)
 }
 
 pub(super) use crate::cold::auth_lookup_fail;
 
-/// What `open` and `check` both read from a bag: the settings, the target and 1.x's limits for core.
 fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
     let parsed = config::parse(config).map_err(config_refused)?;
     let target = target::parse(parsed.url.as_str()).map_err(config_refused)?;
@@ -69,7 +62,6 @@ fn read(config: &[u8]) -> Result<(Parsed, Target, Option<String>), Fail> {
 impl Plugin for Webhook {
     const SCHEMA: &'static str = SCHEMA;
 
-    /// The settings read; the conversion and the header's secret (a NEED) are `opened`'s, in the same open.
     fn open(_cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
         let (parsed, target, limits) = read(settings)?;
         Ok(Webhook {
@@ -103,7 +95,7 @@ impl Plugin for Webhook {
             match unbuildable {
                 Some(why) if !parsed.omit_unbuildable_header => return Err(config_refused(why)),
                 Some(_) => {
-                    // 1.5.5 left such a header out and POSTed the line without it.
+                    // Legacy 1.x configs drop unbuildable headers with a warning instead of failing open.
                     h.log(level::WARN, "removed settings.auth_header: it cannot be sent as an HTTP header (see the sink's README)");
                     None
                 }
@@ -147,8 +139,7 @@ impl Plugin for Webhook {
         Ok(())
     }
 
-    /// DRY_RUN: validate the plugin's settings shape without a Need and declare the endpoint that
-    /// delivery will FETCH. Core decides which migration records it accepts.
+    /// Dry-run validation without `NEED`; declares the `FETCH` endpoint.
     fn check(_cx: Ctx<'static>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let (parsed, target, _) = read(settings)?;
         let unbuildable = parsed.header.as_ref().and_then(config::unbuildable);
@@ -172,8 +163,7 @@ impl Plugin for Webhook {
 }
 
 impl Webhook {
-    /// The instance's `Idempotency-Key` prefix, derived on the first delivery that reads the
-    /// deployment id and kept for the instance (DES-347 r3 §2, PM amendment B).
+    /// Derives and caches the deployment-scoped `Idempotency-Key` prefix on first delivery.
     fn prefix(&self, cx: Ctx<'static>) -> Result<&[u8; 32], Fail> {
         if let Some(prefix) = self.prefix.get() {
             return Ok(prefix);
@@ -206,9 +196,6 @@ fn auth_of(mut h: Header) -> Auth {
 impl Export for Webhook {
     const DELIVERS: bool = true;
 
-    /// Each line of the batch POSTed in order as the compact JSON it is, `Idempotency-Key: <prefix>-<delivery>-<i>` on every
-    /// one. `ACK{accepted}` counts the consumed prefix (delivered and empty records); a permanent refusal stops the
-    /// batch and, as the first record, is answered REFUSED (BUSBAR-7071), never acknowledged.
     async fn deliver(
         &self,
         cx: Ctx<'static>,
@@ -222,9 +209,7 @@ impl Export for Webhook {
 }
 
 impl Webhook {
-    /// POST the batch's lines; how many records were consumed.
-    /// `batch` is owned, not borrowed: `Batch` is not `Sync` (it is read in place between awaits), so a
-    /// `&Batch` held across the POSTs would make `deliver`'s future not `Send`.
+    /// Takes owned `Batch` (`!Sync`) so the `deliver` future stays `Send` across awaits.
     async fn post_lines(
         &self,
         cx: Ctx<'static>,
@@ -260,7 +245,6 @@ impl Webhook {
             )),
             None => None,
         };
-        // The fields every line's request states, in the order they go out; the line's own key follows them.
         let mut fixed = [("", &b""[..]); 4];
         let mut stated = 0;
         for field in [
@@ -280,10 +264,8 @@ impl Webhook {
         let url = self.target.url.as_str();
         let mut at = 0usize;
         let mut body = SecureVec::new();
-        // At the top of each pass `i` records are consumed, so `i` is the ACK's prefix.
         for i in 0..lines {
-            // A batch read ends with the closure. Keep the current line in custody across the POST,
-            // and reuse the wiped buffer for subsequent lines.
+            // Copy each line into wiping custody across the POST and reuse the buffer.
             let next = batch.read(|all| {
                 let mut rest = all.starting_at(at);
                 match rest.next() {
@@ -306,7 +288,7 @@ impl Webhook {
                 Err(fail) => return post::stopped(i, || fail),
             };
             if body.is_empty() {
-                // An empty record holds nothing to POST; it still counts, so the ACK stays a prefix of records.
+                // Empty records are skipped without posting but still advance the ACK prefix.
                 continue;
             }
             let mut headers = fixed;
@@ -321,16 +303,13 @@ impl Webhook {
                 cert: None,
                 egress: egress::OPEN_WEB,
             };
-            // Status only (core 3.0): the host returns after the response head.
             let answer = cx.need(FetchHead(&request)).await;
             body.clear();
             match answer {
                 Err(e) => return post::stopped(i, || post::step_fail(&self.target.log, e)),
                 Ok(answer) => match post::verdict(answer.status) {
                     Verdict::Sent => (),
-                    // A permanent refusal is not acceptance: the line is never counted as consumed. As the
-                    // first record it is refused to core, which decides the final disposition.
-                    // After a delivered prefix only that prefix is acknowledged.
+                    // Permanent refusals never advance the ACK prefix.
                     Verdict::Refused => {
                         let status = answer.status;
                         return post::stopped(i, || {

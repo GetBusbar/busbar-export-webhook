@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **request-log WEBHOOK sink as a droppable busbar plugin**: the `cdylib` a signed tarball of the sink
-//! carries (`kind: export`, module `request-log-webhook`). The logic crate's `PLUGIN` is exported as this image's
-//! ONE symbol, `busbar_plugin` (`export!`, IF §7.7). The logic crate exports nothing, so a build that links it
-//! carries no symbol.
+//! Droppable `cdylib` plugin exporting `busbar_plugin` for `request-log-webhook`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 

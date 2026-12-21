@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `settings:` grammar of an `export.<name>.module: request-log-webhook` instance, in every shape `open` and
-//! `check` accept: today's (`url`, `auth_header`) and 1.x's (the same plus `delivery_timeout_secs` and
-//! `max_inflight_deliveries`, which core owns now as `limits`, and the `[name, value]` header pair).
-//!
-//! Nothing here echoes the text it refused: a refusal names the field, never the value (the url and the header's
-//! value are credentials most often).
+//! Settings parser for `request-log-webhook` (current and legacy 1.x shapes).
+//! Refusals name only the offending field, never the credential value.
 
 use std::cell::Cell;
 
@@ -16,7 +12,7 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// UTF-8 settings text in custody. Only immutable views leave the wrapper.
+/// UTF-8 settings text held in wiping custody.
 #[derive(Debug)]
 pub struct SecretText(SecureVec);
 
@@ -75,7 +71,7 @@ impl<'de> Deserialize<'de> for SecretText {
     }
 }
 
-/// `{"$secret": n}`: the handle core writes where the operator's secret reference stood (IF §12.7).
+/// Secret handle (`{"$secret": n}`) substituted by core.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handle {
@@ -83,8 +79,7 @@ pub struct Handle {
     pub n: std::num::NonZeroU16,
 }
 
-/// The header's value: a handle (the canonical shape) or, on an unstamped boot only, the 1.x literal string that
-/// `open` answers `CORE_CFG(LIFT)` for.
+/// Header value: a secret handle or a legacy 1.x literal awaiting lift.
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -92,8 +87,8 @@ pub enum Value {
     Literal(SecretText),
 }
 
-// Read by hand, not through `#[serde(untagged)]`: untagged buffers the input, and the handle's number reaches the
-// buffer as a `json::NUMBER_TOKEN` map that cannot then be read as an integer.
+// Manual impl instead of `#[serde(untagged)]`: untagged buffering turns the handle's number
+// into a `json::NUMBER_TOKEN` map that fails integer deserialization.
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -119,7 +114,6 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-/// `{ name, value }`: the canonical `auth_header`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Header {
@@ -127,7 +121,6 @@ pub struct Header {
     pub value: Value,
 }
 
-/// The header as written: the object, or 1.x's `[name, value]` pair.
 enum HeaderIn {
     Object(Header),
     Pair(String, Value),
@@ -164,7 +157,6 @@ impl<'de> Deserialize<'de> for HeaderIn {
     }
 }
 
-/// The bag as written, every accepted shape.
 struct Bag {
     url: SecretText,
     auth_header: Option<HeaderIn>,
@@ -279,21 +271,17 @@ impl<'de> Deserialize<'de> for Bag {
     }
 }
 
-/// The bag parsed: what the instance runs on, and what an older shape needs converted.
 pub struct Parsed {
     pub url: SecretText,
     pub header: Option<Header>,
-    /// 1.x's `delivery_timeout_secs`, as written.
     pub timeout_secs: Option<u64>,
-    /// 1.x's `max_inflight_deliveries`, as written.
     pub max_inflight: Option<u64>,
-    /// The bag uses a legacy key or header shape and needs a canonical rewrite.
+    /// True when legacy keys or header shapes require a canonical rewrite.
     pub rewrite: bool,
-    /// The bag has a numeric legacy limit, a header pair, or a literal header value.
+    /// True when legacy settings permit dropping an unbuildable header with a warning.
     pub omit_unbuildable_header: bool,
 }
 
-/// What a malformed or non-object bag says (never the text it refused).
 const NOT_SETTINGS: &str = "settings: not a request-log-webhook settings object (`url` is required; the only other keys are `auth_header`, `delivery_timeout_secs` and `max_inflight_deliveries`; `auth_header` is `{ name, value }`)";
 const MISSING_URL: &str = "settings: missing required `url` field";
 const BAD_URL: &str = "settings: `url` must be a string";
@@ -377,7 +365,6 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, &'static str> {
     })
 }
 
-/// The canonical bag: `url` and, when there is one, `auth_header`.
 #[derive(Serialize)]
 struct Canonical<'a> {
     url: &'a str,
@@ -385,7 +372,7 @@ struct Canonical<'a> {
     auth_header: Option<&'a Header>,
 }
 
-/// In custody: an older bag's URL userinfo and its 1.x literal header value are credentials.
+/// Serializes canonical settings into wiping custody (may still hold URL userinfo or a 1.x literal).
 pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, json::Error> {
     let bag = Canonical {
         url,
@@ -396,7 +383,6 @@ pub fn canonical(url: &str, header: Option<&Header>) -> Result<SecureVec, json::
     Ok(out)
 }
 
-/// Framing and connection fields that the connector owns or prohibits.
 const FRAMING: [&str; 9] = [
     "content-length",
     "transfer-encoding",
@@ -409,24 +395,14 @@ const FRAMING: [&str; 9] = [
     "proxy-connection",
 ];
 
-/// Why an auth header cannot be sent: its name is a framing or connection field.
 pub const FRAMING_NAME: &str = "settings.auth_header.name is a framing or connection field the connector owns or prohibits (content-length, transfer-encoding, host, connection, te, upgrade, trailer, keep-alive, proxy-connection); remove the header";
-/// Why an auth header cannot be sent: its name is not an RFC 9110 token, or its value holds a control byte other
-/// than tab.
 pub const NOT_HTTP: &str = "settings.auth_header cannot be sent as an HTTP header (the name must be a non-empty RFC 9110 token and the value may hold no control byte other than tab); fix or remove the header";
-/// Why a plugin-generated field name is refused in both current and legacy settings.
 const CONFLICTING_NAME: &str = "settings.auth_header.name conflicts with a webhook request field (content-type, idempotency-key, or authorization when the URL supplies Basic authentication); rename or remove the header";
-
-/// Why core's sealed-value metadata cannot be configured as an auth header.
 const CORE_RESERVED_NAME: &str = "settings.auth_header.name is reserved for core's sealed-value metadata (busbar-sealed-fields, busbar-sealed-query); rename or remove the header";
 
-/// HTTP header names emitted or inspected by the webhook exporter.
 pub const HDR_AUTHORIZATION: &str = "authorization";
-/// Content-Type header emitted on webhook POST requests.
 pub const HDR_CONTENT_TYPE: &str = "content-type";
-/// Idempotency-Key header emitted on webhook POST requests.
 pub const HDR_IDEMPOTENCY_KEY: &str = "idempotency-key";
-/// Retry-After header inspected on upstream retryable responses.
 pub const HDR_RETRY_AFTER: &str = "retry-after";
 
 pub fn reserved_name(name: &str, basic: bool) -> Option<&'static str> {
@@ -448,14 +424,13 @@ fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// Whether a header value's bytes can be sent: tab, space, visible ASCII and non-ASCII, no other control byte.
+/// Valid HTTP header value bytes: HTAB, SP, visible ASCII, and obs-text (no other controls).
 pub fn value_builds(value: &[u8]) -> bool {
     value
         .iter()
         .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f))
 }
 
-/// What is wrong with a header's name or literal value before resolving any handle.
 pub fn unbuildable(header: &Header) -> Option<&'static str> {
     let name = header.name.as_bytes();
     if FRAMING.iter().any(|n| header.name.eq_ignore_ascii_case(n)) {
