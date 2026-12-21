@@ -1,28 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Legacy settings conversion (IF §47). The plugin drops the two 1.x limits keys from the rewritten bag
-//! and reports numeric values via `CORE_CFG(LIMITS)`, mapping `max_inflight_deliveries: 0` to `1` (its
-//! historical effective value) while refusing `delivery_timeout_secs: 0`. The pinned core accepts that
-//! record in `ConvertUnstamped` and refuses it in `Canonical` open. Core's canonical serving path uses
-//! its own default limits.
-//!
-//! A `[name, value]` header becomes an object. Core lifts a 1.x literal value into a secret file
-//! (`CORE_CFG(LIFT)`). A header 1.5.5 left out stays out. A current bag (`{url}` or `{url, auth_header}`
-//! with a handle) needs no rewrite.
+//! Legacy 1.x settings rewrite and `CORE_CFG(LIMITS)` / `CORE_CFG(LIFT)` emission.
 
 use busbar_plugin_sdk::typed::export::{Custody, ExportSettled};
 use busbar_plugin_sdk::typed::{CoreSection, Full, SecureVec, Settled as Out};
 
 use crate::config::Parsed;
 
-/// Core's bounds on `limits` (IF §12.22).
 const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_INFLIGHT: u64 = 65_535;
 
-/// `CORE_CFG(LIMITS, "", {...})`: 1.x's `delivery_timeout_secs` (1..=600; 0 is refused) as `timeout_ms`
-/// and `max_inflight_deliveries` (0..=65,535; 0 maps to 1) as `max_inflight`; no key, no fragment. A
-/// refusal names the key and its bound, never the operator's value.
+/// Converts legacy limits (`delivery_timeout_secs` 1..=600, `max_inflight_deliveries` 0..=65535
+/// with 0 mapped to 1) into `CORE_CFG(LIMITS)` JSON without echoing operator values.
 pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
     let timeout_ms = match p.timeout_secs {
         None => None,
@@ -42,23 +32,17 @@ pub fn limits(p: &Parsed) -> Result<Option<String>, &'static str> {
     })
 }
 
-/// The JSON Pointer of the one position a 1.x literal secret can sit in the canonical bag, as the JSON string
-/// `CORE_CFG(LIFT)` carries (quotes included).
+/// JSON-encoded JSON Pointer for `CORE_CFG(LIFT)` of a legacy literal header value.
 const LIFT_POINTER: &str = "\"/auth_header/value\"";
 
-/// What `open` hands core beside INSTANCE.
 pub struct Settled {
-    /// The canonical bag, when the bag `open` was given was an older shape.
     pub config: Option<SecureVec>,
-    /// The `limits` object (JSON), when the older bag held a numeric limit.
     pub limits: Option<String>,
-    /// The CONFIG's header value is a 1.x literal: core lifts it.
     pub lift: bool,
 }
 
 impl Settled {
-    /// CONFIG, CORE_CFG(LIMITS), CORE_CFG(LIFT), then (an export instance) its custody ceiling last: a 2xx from
-    /// the receiver is ACCEPTED, the highest level this sink reaches whatever its settings.
+    /// Emits `CONFIG`, `CORE_CFG(LIMITS)`, `CORE_CFG(LIFT)`, then custody ceiling (`Accepted`) last.
     pub fn write(&self, w: &mut Out<'_, '_>) -> Result<(), Full> {
         if let Some(bag) = &self.config {
             w.config(bag)?;
