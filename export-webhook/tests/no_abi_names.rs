@@ -242,3 +242,42 @@ fn nested_block_comments_and_raw_identifiers_scan_cleanly() {
     let raw_ident = scan("let r#type = 1;\nuse busbar_plugin_sdk::records::Reply;\n");
     assert_eq!(raw_ident.len(), 1, "{raw_ident:?}");
 }
+
+/// Every finding in `files`, scanned together as one plugin's sources.
+fn findings(files: &[&str]) -> Vec<(usize, String)> {
+    files.iter().flat_map(|src| scan(src)).collect()
+}
+
+#[test]
+fn the_scan_finds_a_wire_path_however_it_is_named() {
+    let cases: &[&[&str]] = &[
+        &["use busbar_plugin_sdk::records::Reply;"],
+        &["use ::busbar_plugin_sdk::bridge;"],
+        &["use busbar_plugin_sdk::{fail::Fail, secret::tag};"],
+        &["fn f() { let _ = busbar_plugin_sdk::Status::Ok; }"],
+        &["use busbar_plugin_sdk as sdk; use sdk::records::Reply;"],
+        &["use busbar_plugin_sdk::{self as sdk}; fn f(_: sdk::records::Reply) {}"],
+        &["use busbar_plugin_sdk::*; fn f(_: records::Reply) {}"],
+        &["use busbar_plugin_sdk::{fail::Fail, *};"],
+        &["use busbar_plugin_sdk::need::*;"],
+        &["extern crate busbar_plugin_sdk as sdk; use sdk::host::HostFns;"],
+        &["use busbar_plugin_sdk::secret as kind; fn f() { let _ = kind::tag::CONFIG; }"],
+        &["use busbar_plugin_sdk::secret as kind; use kind::*;"],
+        &["use busbar_plugin_sdk::need; fn f(_: need::need::NeedErr) {}"],
+        &["use busbar_plugin_sdk::need::{self}; fn f(_: need::ChainBytes) {}"],
+        &["use busbar_plugin_sdk as sdk; use sdk as again; use again::ffi;"],
+        &[
+            "use crate::sdk::{wire};",
+            "pub use busbar_plugin_sdk as sdk;",
+        ],
+        &[
+            "use crate::a::sdk as k; fn f(_: k::records::Reply) {}",
+            "pub mod a { pub use busbar_plugin_sdk as sdk; }",
+        ],
+    ];
+    let missed: Vec<_> = cases
+        .iter()
+        .filter(|files| findings(files).is_empty())
+        .collect();
+    assert!(missed.is_empty(), "no finding for: {missed:#?}");
+}
