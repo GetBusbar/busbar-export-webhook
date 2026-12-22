@@ -13,7 +13,8 @@ Thanks for your interest in improving `busbar-export-webhook`.
 ## Layout
 
 Every busbar plugin repo has the same skeleton. This one is a two-crate Cargo workspace: `export-webhook/` holds the plugin's logic and `export-webhook-plugin/` is the thin `cdylib` that packages it as a droppable `kind: export` plugin. busbar itself is a git dependency
-pinned to the commit in `.busbar-ref`. The CI, release, dependency and lint configuration
+that follows the `engine-green` tag named in `.busbar-ref`; `Cargo.lock` records the exact commit it
+resolved to (the pin), and `--locked` holds it. The CI, release, dependency and lint configuration
 are rendered by `busbar-release plugin heal` from the fleet template (example-private/busbar-release
 `template/`), [busbar's plugin registry](https://github.com/GetBusbar/busbar/blob/main/plugins.yaml)
 and busbar's dependency policy (`fleet/deps.toml` and the root `[workspace.dependencies]`
@@ -21,7 +22,7 @@ at the pin); change them there, not here.
 
 ## This repo tests itself against busbar
 
-Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
+Internal CI tests against the busbar commit `Cargo.lock` records for that tag. It runs formatting,
 strict Clippy, dependency checks and this repository's ordinary Rust tests. The Rust tests exercise
 the linked plugin. A separate, required conformance run loads the release library through Busbar's
 plugin loader and exercises describe, open and delivery. A missing or unloadable library fails that run.
@@ -36,7 +37,8 @@ this does not make the two complete dependency graphs or every resolved version 
 
 ## Before you open a pull request
 
-Run both suites on Linux with `busbar-plugin-conformance` from the pinned Busbar revision on `PATH`.
+Run both suites on Linux with `busbar-plugin-conformance` on `PATH`, built from the busbar commit in
+the `busbar-plugin-sdk` source of `Cargo.lock`, not from wherever the `engine-green` tag currently points.
 Run conformance immediately after the release build so the runner sees the `dropped-in` artifact.
 
 ```bash
