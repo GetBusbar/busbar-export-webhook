@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Ensures plugin sources reference no raw `busbar_plugin_sdk` wire paths.
+//! Ensures plugin sources reference no raw `busbar_plugin_sdk` wire paths, whether written out,
+//! reached through a name a `use` or `extern crate` binds in any file of either crate, or brought
+//! into scope by a glob.
+
+use std::collections::BTreeSet;
 
 const ROOT: &str = "busbar_plugin_sdk";
 
@@ -32,39 +36,142 @@ enum Tok {
     Open,
     Close,
     Comma,
+    Glob,
+}
+
+/// A bound name and the SDK path it stands for: the root or one module under it, the only paths a
+/// later `name::...` can extend into a banned one.
+type Bindings = BTreeSet<(String, Vec<String>)>;
+
+/// What a walk of a path tree saw: each banned path with its line, and the names its leaves bind.
+#[derive(Default)]
+struct Walk {
+    found: Vec<(usize, String)>,
+    bound: Bindings,
 }
 
 fn scan(src: &str) -> Vec<(usize, String)> {
-    let toks = tokens(src);
-    let mut found = Vec::new();
-    for i in 0..toks.len() {
-        if toks[i].1 == Tok::Word(ROOT.into()) && toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path)
-        {
-            walk_tree(&toks, i + 2, &mut vec![ROOT.to_owned()], &mut found);
-        }
-    }
-    found
+    findings(&[src])
 }
 
-fn walk_tree(
-    toks: &[(usize, Tok)],
-    at: usize,
-    prefix: &mut Vec<String>,
-    found: &mut Vec<(usize, String)>,
-) -> usize {
+/// The banned SDK paths in each of `sources`. Bindings are gathered across all of them to a fixed
+/// point first, so an alias or re-export in one file counts in another.
+fn scan_sources(sources: &[&str]) -> Vec<Vec<(usize, String)>> {
+    let toks: Vec<_> = sources.iter().map(|src| tokens(src)).collect();
+    let mut bound = Bindings::new();
+    loop {
+        let before = bound.len();
+        for t in &toks {
+            bind_uses(t, &mut bound);
+        }
+        if bound.len() == before {
+            break;
+        }
+    }
+    toks.iter().map(|t| scan_tokens(t, &bound)).collect()
+}
+
+fn scan_tokens(toks: &[(usize, Tok)], bound: &Bindings) -> Vec<(usize, String)> {
+    let mut walk = Walk::default();
+    for (i, (_, tok)) in toks.iter().enumerate() {
+        let Tok::Word(word) = tok else { continue };
+        if toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path) {
+            for mut prefix in rooted(word, bound) {
+                walk_tree(toks, i + 2, &mut prefix, &mut walk);
+            }
+        }
+    }
+    walk.found
+}
+
+/// The SDK paths `word` stands for: the root's own name, and every path it is bound to.
+fn rooted(word: &str, bound: &Bindings) -> BTreeSet<Vec<String>> {
+    let mut roots: BTreeSet<Vec<String>> = bound
+        .iter()
+        .filter(|(name, _)| name == word)
+        .map(|(_, path)| path.clone())
+        .collect();
+    if word == ROOT {
+        roots.insert(vec![ROOT.to_owned()]);
+    }
+    roots
+}
+
+/// Adds to `bound` the names the `use` and `extern crate` items in `toks` bind to SDK paths, read
+/// through what `bound` already holds.
+fn bind_uses(toks: &[(usize, Tok)], bound: &mut Bindings) {
+    for (i, (_, tok)) in toks.iter().enumerate() {
+        let tree = match (tok, toks.get(i + 1).map(|t| &t.1)) {
+            (Tok::Word(kw), _) if kw == "use" => i + 1,
+            (Tok::Word(kw), Some(Tok::Word(krate))) if kw == "extern" && krate == "crate" => i + 2,
+            _ => continue,
+        };
+        let mut walk = Walk::default();
+        use_tree(toks, tree, bound, &mut walk);
+        bound.append(&mut walk.bound);
+    }
+}
+
+/// The use-tree at `toks[at..]`; segments before the root or a bound name (`::`, `crate`, a local
+/// module) are passed over. Returns the index past it.
+fn use_tree(toks: &[(usize, Tok)], at: usize, bound: &Bindings, walk: &mut Walk) -> usize {
     match toks.get(at) {
+        Some((_, Tok::Path)) => use_tree(toks, at + 1, bound, walk),
+        Some((_, Tok::Open)) => {
+            let mut i = at + 1;
+            while let Some((_, t)) = toks.get(i) {
+                match t {
+                    Tok::Close => return i + 1,
+                    Tok::Comma => i += 1,
+                    _ => i = use_tree(toks, i, bound, walk).max(i + 1),
+                }
+            }
+            i
+        }
+        Some((_, Tok::Word(word))) => {
+            let then_path = toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path);
+            let roots = rooted(word, bound);
+            if roots.is_empty() && then_path {
+                return use_tree(toks, at + 2, bound, walk);
+            }
+            let mut end = at + 1;
+            for mut prefix in roots {
+                end = if then_path {
+                    walk_tree(toks, at + 2, &mut prefix, walk)
+                } else {
+                    leaf(toks, at, &prefix, walk)
+                };
+            }
+            end
+        }
+        _ => at,
+    }
+}
+
+/// The path tree at `toks[at..]` under `prefix`, which starts at the root; returns the index past it.
+fn walk_tree(toks: &[(usize, Tok)], at: usize, prefix: &mut Vec<String>, walk: &mut Walk) -> usize {
+    match toks.get(at) {
+        // `self` in a group names the group's own path.
+        Some((_, Tok::Word(seg))) if seg == "self" => leaf(toks, at, prefix, walk),
         Some((line, Tok::Word(seg))) => {
             prefix.push(seg.clone());
             if banned(&prefix[1..]) {
-                found.push((*line, prefix.join("::")));
+                walk.found.push((*line, prefix.join("::")));
             }
             let end = if toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path) {
-                walk_tree(toks, at + 2, prefix, found)
+                walk_tree(toks, at + 2, prefix, walk)
             } else {
-                at + 1
+                leaf(toks, at, prefix, walk)
             };
             prefix.pop();
             end
+        }
+        Some((line, Tok::Glob)) => {
+            if globbed(&prefix[1..]) {
+                let path = format!("{}::*", prefix.join("::"));
+                walk.found.push((*line, path));
+            }
+            at + 1
         }
         Some((_, Tok::Open)) => {
             let mut i = at + 1;
@@ -73,7 +180,7 @@ fn walk_tree(
                     Tok::Close => return i + 1,
                     Tok::Comma => i += 1,
                     _ => {
-                        let next = walk_tree(toks, i, prefix, found);
+                        let next = walk_tree(toks, i, prefix, walk);
                         i = next.max(i + 1);
                     }
                 }
@@ -84,10 +191,39 @@ fn walk_tree(
     }
 }
 
+/// Binds the path ending at `toks[at]`, under its last segment or the `as` alias after it; returns
+/// the index past it. Only the root and its modules are kept, and `_` binds nothing.
+fn leaf(toks: &[(usize, Tok)], at: usize, prefix: &[String], walk: &mut Walk) -> usize {
+    let alias = match (toks.get(at + 1), toks.get(at + 2)) {
+        (Some((_, Tok::Word(kw))), Some((_, Tok::Word(alias)))) if kw == "as" => Some(alias),
+        _ => None,
+    };
+    if let Some(name) = alias.or(prefix.last()) {
+        if name != "_" && prefix.len() <= 2 {
+            walk.bound.insert((name.clone(), prefix.to_vec()));
+        }
+    }
+    if alias.is_some() {
+        at + 3
+    } else {
+        at + 1
+    }
+}
+
 fn banned(path: &[String]) -> bool {
     match path {
         [first] => MODULES.contains(&first.as_str()) || ITEMS.contains(&first.as_str()),
         [first, second] => PAIRS.contains(&(first.as_str(), second.as_str())),
+        _ => false,
+    }
+}
+
+/// Whether `path::*` brings a banned name into scope: under the root, or under a module `PAIRS`
+/// lists.
+fn globbed(path: &[String]) -> bool {
+    match path {
+        [] => true,
+        [first] => PAIRS.iter().any(|(module, _)| *module == first.as_str()),
         _ => false,
     }
 }
@@ -116,6 +252,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('{', _, _) => out.push((line, Tok::Open)),
             ('}', _, _) => out.push((line, Tok::Close)),
             (',', _, _) => out.push((line, Tok::Comma)),
+            ('*', _, _) => out.push((line, Tok::Glob)),
             (c, _, _) if c.is_alphabetic() || c == '_' => {
                 let mut word = String::from(c);
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
@@ -197,7 +334,7 @@ fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
     }
 }
 
-fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
+fn sources_in(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(dir).expect("src is readable") {
         let path = entry.expect("an entry").path();
         let name = path
@@ -207,24 +344,30 @@ fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
             .to_owned();
         if path.is_dir() {
             if name != "tests" {
-                scan_dir(&path, found);
+                sources_in(&path, out);
             }
         } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
-            for (line, sdk_path) in scan(&std::fs::read_to_string(&path).expect("a source file")) {
-                found.push(format!("{}:{line}: names `{sdk_path}`", path.display()));
-            }
+            let src = std::fs::read_to_string(&path).expect("a source file");
+            out.push((path.display().to_string(), src));
         }
     }
 }
 
 #[test]
 fn the_source_names_no_sdk_wire_path() {
-    let mut found = Vec::new();
+    let mut sources = Vec::new();
     for krate in [
         env!("CARGO_MANIFEST_DIR"),
         concat!(env!("CARGO_MANIFEST_DIR"), "-plugin"),
     ] {
-        scan_dir(&std::path::Path::new(krate).join("src"), &mut found);
+        sources_in(&std::path::Path::new(krate).join("src"), &mut sources);
+    }
+    let texts: Vec<&str> = sources.iter().map(|(_, src)| src.as_str()).collect();
+    let mut found = Vec::new();
+    for ((name, _), paths) in sources.iter().zip(scan_sources(&texts)) {
+        for (line, sdk_path) in paths {
+            found.push(format!("{name}:{line}: names `{sdk_path}`"));
+        }
     }
     assert!(
         found.is_empty(),
@@ -245,7 +388,7 @@ fn nested_block_comments_and_raw_identifiers_scan_cleanly() {
 
 /// Every finding in `files`, scanned together as one plugin's sources.
 fn findings(files: &[&str]) -> Vec<(usize, String)> {
-    files.iter().flat_map(|src| scan(src)).collect()
+    scan_sources(files).concat()
 }
 
 #[test]
@@ -280,4 +423,23 @@ fn the_scan_finds_a_wire_path_however_it_is_named() {
         .filter(|files| findings(files).is_empty())
         .collect();
     assert!(missed.is_empty(), "no finding for: {missed:#?}");
+}
+
+#[test]
+fn the_typed_surface_and_local_names_scan_cleanly() {
+    let cases: &[&[&str]] = &[
+        &["use busbar_plugin_sdk::typed::{Settled as Out, *};"],
+        &["use busbar_plugin_sdk::fail::{failed::{F_LIMIT}, refused::*, Fail};"],
+        &["use busbar_plugin_sdk::secure as guarded; fn f(_: guarded::SecureVec) {}"],
+        &["mod records { pub struct Reply; } fn f(_: records::Reply) {}"],
+        &["use super::*; fn f(x: u8) -> u8 { x * 2 }"],
+        &[
+            "use busbar_plugin_sdk::json; mod records { pub mod tag {} }",
+            "use crate::records::tag; use crate::json::parse;",
+        ],
+    ];
+    for files in cases {
+        let found = findings(files);
+        assert!(found.is_empty(), "{files:?}: {found:?}");
+    }
 }
