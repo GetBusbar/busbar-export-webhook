@@ -25,9 +25,9 @@ pub const NOT_URL: &str = "settings.url is not a valid http:// or https:// URL";
 pub const AMBIGUOUS: &str = "settings.url is ambiguous: a literal `@` must be in an http:// or https:// authority; percent-encode the credential";
 pub const CREDENTIAL: &str = "settings.url userinfo cannot be sent as an Authorization: Basic credential as written (RFC 7617: no ':' in the user name, no control characters, UTF-8); percent-encode it correctly or remove it";
 
-fn masked(u: &Url) -> String {
+fn masked(u: &Url, userinfo: bool) -> String {
     let mut out = format!("{}://", u.scheme());
-    if !u.username().is_empty() || u.password().is_some() {
+    if userinfo {
         out.push_str("***@");
     }
     out.push_str(u.host_str().unwrap_or_default());
@@ -43,21 +43,17 @@ fn masked(u: &Url) -> String {
     out
 }
 
-/// Converts URL userinfo to `Basic <base64>`, failing closed on RFC 7617 violations.
-fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
-    if u.username().is_empty() && u.password().is_none() {
-        return Ok(None);
+/// Converts as-written URL userinfo to `Basic <base64>`, failing closed on RFC 7617 violations and on an explicit
+/// empty userinfo (`https://@host/`, `https://:@host/`), which would post unauthenticated.
+fn basic(userinfo: &str) -> Result<SecureVec, &'static str> {
+    if matches!(userinfo, "" | ":") {
+        return Err(CREDENTIAL);
     }
+    let (username, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
     // Percent-encoded lengths bound the decoded bytes; keep the pair in one allocation.
-    let password = u.password().unwrap_or_default();
-    let capacity = u
-        .username()
-        .len()
-        .checked_add(1)
-        .and_then(|n| n.checked_add(password.len()))
-        .ok_or(CREDENTIAL)?;
+    let capacity = userinfo.len().checked_add(1).ok_or(CREDENTIAL)?;
     let mut pair = SecureVec::with_capacity(capacity).map_err(|_| CREDENTIAL)?;
-    append_decoded(&mut pair, u.username(), true)?;
+    append_decoded(&mut pair, username, true)?;
     pair.extend_from_slice(b":");
     append_decoded(&mut pair, password, false)?;
     let encoded_len = base64::encoded_len(pair.len(), true).ok_or(CREDENTIAL)?;
@@ -67,7 +63,7 @@ fn basic(u: &Url) -> Result<Option<SecureVec>, &'static str> {
     STANDARD
         .encode_slice(&pair, &mut value[6..])
         .map_err(|_| CREDENTIAL)?;
-    Ok(Some(value))
+    Ok(value)
 }
 
 /// Percent-decodes `text` into wiping custody via the SDK decoder.
@@ -92,16 +88,6 @@ fn dropped_control_in_userinfo(text: &str) -> bool {
     authority.contains('@') && authority.contains(['\t', '\r', '\n'])
 }
 
-/// Rejects empty userinfo (`https://@host/` or `https://:@host/`) before WHATWG strips it.
-fn empty_userinfo_in_authority(text: &str) -> bool {
-    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
-    let Some((userinfo, _)) = authority.split_once('@') else {
-        return false;
-    };
-    userinfo.is_empty() || userinfo == ":"
-}
-
 /// Check literal `@` against the original authority boundary, before URL normalization.
 fn ambiguous_as_written(text: &str) -> bool {
     if !text.contains('@') {
@@ -117,6 +103,34 @@ fn ambiguous_as_written(text: &str) -> bool {
     suffix.contains('@') || authority.matches('@').count() > 1
 }
 
+/// Splits a URL that passed `ambiguous_as_written` around its userinfo (`None`: no literal `@`).
+fn split_userinfo(text: &str) -> Result<(&str, Option<&str>, &str), &'static str> {
+    let Some((left, after)) = text.split_once('@') else {
+        return Ok((text, None, ""));
+    };
+    let (scheme, userinfo) = left.split_once("://").ok_or(AMBIGUOUS)?;
+    // With the userinfo cut, the parser would skip an empty host and take the path as the host.
+    if after.is_empty() || after.starts_with(['/', '\\', '?', '#']) {
+        return Err(NOT_URL);
+    }
+    Ok((&left[..scheme.len() + "://".len()], Some(userinfo), after))
+}
+
+/// The text the URL parser reads: the URL without its userinfo, padded with spaces.
+///
+/// The parser trims the padding but sizes its own, unwiped buffer by the whole input. Normalizing writes at most
+/// three bytes per byte read, plus a root path, so that buffer never reallocates and strands an unwiped copy.
+pub fn parser_input(before: &str, after: &str) -> SecureVec {
+    let used = before.len() + after.len();
+    let mut input = SecureVec::zeroed(used.saturating_mul(3).saturating_add(16));
+    let (head, rest) = input.split_at_mut(before.len());
+    let (tail, padding) = rest.split_at_mut(after.len());
+    head.copy_from_slice(before.as_bytes());
+    tail.copy_from_slice(after.as_bytes());
+    padding.fill(b' ');
+    input
+}
+
 pub fn parse(text: &str) -> Result<Target, &'static str> {
     // Match WHATWG's leading/trailing C0/space trim before running as-written checks.
     let text = text.trim_matches(|c: char| c <= ' ');
@@ -126,36 +140,24 @@ pub fn parse(text: &str) -> Result<Target, &'static str> {
     if dropped_control_in_userinfo(text) {
         return Err(CREDENTIAL);
     }
-    let u = Url::parse(text).map_err(|_| NOT_URL)?;
-    if empty_userinfo_in_authority(text) {
-        return Err(CREDENTIAL);
-    }
+    let (before, userinfo, after) = split_userinfo(text)?;
+    let input = parser_input(before, after);
+    let u = std::str::from_utf8(&input)
+        .ok()
+        .and_then(|input| Url::parse(input).ok())
+        .ok_or(NOT_URL)?;
     let parts = if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
         Err(NOT_URL)
-    } else if u[Position::BeforePath..].contains('@') {
-        Err(AMBIGUOUS)
     } else {
-        Ok((
-            u[..Position::BeforeUsername].len(),
-            u[..Position::BeforeHost].len(),
-            u[..Position::AfterQuery].len(),
-            basic(&u),
-            masked(&u),
-        ))
+        let end = u[..Position::AfterQuery].len();
+        Ok((end, masked(&u, userinfo.is_some())))
     };
-    // Move serialized URL into wiping custody even on refusal; shrink if userinfo/fragment stripped.
-    let url = SecureVec::from(String::from(u).into_bytes());
-    let (userinfo, host, end, basic, log) = parts?;
-    let basic = basic?;
-    let url = if userinfo == host && end == url.len() {
-        url
-    } else {
-        let mut destination = SecureVec::zeroed(userinfo + (end - host));
-        let (prefix, authority_through_query) = destination.split_at_mut(userinfo);
-        prefix.copy_from_slice(&url[..userinfo]);
-        authority_through_query.copy_from_slice(&url[host..end]);
-        destination
-    };
+    // Move the serialized URL into wiping custody before any refusal below.
+    let mut url = SecureVec::from(String::from(u).into_bytes());
+    let (end, log) = parts?;
+    let basic = userinfo.map(basic).transpose()?;
+    // Cut the fragment.
+    url.truncate(end);
     Ok(Target {
         url: SecretText::from_utf8(url).map_err(|_| NOT_URL)?,
         basic,

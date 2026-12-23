@@ -34,7 +34,6 @@ pub struct Webhook {
     target: Target,
     auth: Option<Auth>,
     settled: Mutex<Option<Settled>>,
-    prefix: std::sync::OnceLock<[u8; 32]>,
     /// Deferred from `open` to `opened`, where the open-time secret `NEED` can run.
     stash: Option<(Parsed, Option<String>)>,
 }
@@ -68,7 +67,6 @@ impl Plugin for Webhook {
             target,
             auth: None,
             settled: Mutex::new(None),
-            prefix: std::sync::OnceLock::new(),
             stash: Some((parsed, limits)),
         })
     }
@@ -162,24 +160,24 @@ impl Plugin for Webhook {
     }
 }
 
-impl Webhook {
-    /// Derives and caches the deployment-scoped `Idempotency-Key` prefix on first delivery.
-    fn prefix(&self, cx: Ctx<'static>) -> Result<&[u8; 32], Fail> {
-        if let Some(prefix) = self.prefix.get() {
-            return Ok(prefix);
-        }
-        let h = cx.services();
-        let prefix = post::prefix_for(
-            h.deployment_id().map(|id| id.0),
-            |key, parts| {
-                let mut mac = Digest::empty();
-                h.hmac_parts_into(Hash::Sha256, key, parts, &mut mac).ok()?;
-                mac.as_slice().first_chunk::<16>().copied()
-            },
-            self.target.url.as_str(),
-        )?;
-        Ok(self.prefix.get_or_init(|| post::hex_prefix(&prefix)))
-    }
+/// HMAC-SHA256 through the host, cut to its first 16 bytes.
+fn mac(cx: Ctx<'static>, key: &[u8], parts: &[&[u8]]) -> Option<[u8; 16]> {
+    let mut mac = Digest::empty();
+    cx.services()
+        .hmac_parts_into(Hash::Sha256, key, parts, &mut mac)
+        .ok()?;
+    mac.as_slice().first_chunk::<16>().copied()
+}
+
+/// Answers for a delivery that stopped at `line`, logging the cause first: a partial ACK carries none, and core keeps
+/// only the status of a failed answer.
+fn stopped(cx: Ctx<'static>, line: u32, fail: Fail) -> Result<u64, Fail> {
+    cx.services().log_error(
+        level::WARN,
+        fail.error(),
+        &crate::cold::stop_text(&fail, line),
+    );
+    post::stopped(line, fail)
 }
 
 fn auth_of(mut h: Header) -> Auth {
@@ -222,7 +220,8 @@ impl Webhook {
                 "this sink carries only the logs stream",
             ));
         }
-        let mut key = post::DeliveryKey::new(self.prefix(cx)?, delivery.id);
+        let deployment = post::stamped(cx.services().deployment_id().map(|id| id.0))?;
+        let mut key = post::DeliveryKey::new(deployment, delivery.id);
         let lines = batch.lines();
         batch.read(|all| post::check(all, lines))?;
         if lines == 0 {
@@ -285,14 +284,18 @@ impl Webhook {
             at = match next {
                 Ok(Some(next)) => next,
                 Ok(None) => return Ok(u64::from(i)),
-                Err(fail) => return post::stopped(i, || fail),
+                Err(fail) => return stopped(cx, i, fail),
             };
             if body.is_empty() {
                 // Empty records are skipped without posting but still advance the ACK prefix.
                 continue;
             }
+            let idempotency = match key.line(|key, parts| mac(cx, key, parts), url, i, &body) {
+                Ok(text) => text,
+                Err(fail) => return stopped(cx, i, fail),
+            };
             let mut headers = fixed;
-            headers[stated] = (config::HDR_IDEMPOTENCY_KEY, key.line(i));
+            headers[stated] = (config::HDR_IDEMPOTENCY_KEY, idempotency);
             let request = Fetch {
                 method: "POST",
                 url,
@@ -306,25 +309,23 @@ impl Webhook {
             let answer = cx.need(FetchHead(&request)).await;
             body.clear();
             match answer {
-                Err(e) => return post::stopped(i, || post::step_fail(&self.target.log, e)),
+                Err(e) => return stopped(cx, i, post::step_fail(&self.target.log, e)),
                 Ok(answer) => match post::verdict(answer.status) {
                     Verdict::Sent => (),
                     // Permanent refusals never advance the ACK prefix.
                     Verdict::Refused => {
                         let status = answer.status;
-                        return post::stopped(i, || {
-                            cx.services().log_error(
-                                level::WARN,
-                                post::NON_2XX,
-                                &crate::cold::refused_text(&self.target.log, status),
-                            );
-                            post::refused_fail(&self.target.log, status)
-                        });
+                        cx.services().log_error(
+                            level::WARN,
+                            post::NON_2XX,
+                            &crate::cold::refused_text(&self.target.log, status, i),
+                        );
+                        return post::stopped(i, post::refused_fail(&self.target.log, status));
                     }
                     Verdict::Retry => {
-                        return post::stopped(i, || {
-                            post::upstream_fail(&self.target.log, answer.status, &answer.headers)
-                        });
+                        let fail =
+                            post::upstream_fail(&self.target.log, answer.status, &answer.headers);
+                        return stopped(cx, i, fail);
                     }
                 },
             }

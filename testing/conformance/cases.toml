@@ -278,19 +278,19 @@ expect = { acked = 3 }
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "61ca1ab438c424dbb0ef421f4f4ffbc4-0000000000000029-0"]]
 body = '{"a":1}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "f355fb703d4fa4fcc6c535d1e980e4f1-0000000000000029-1"]]
 body = '{"b":"two"}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a16c1e86500fc178a0e58c2bf7ae2466-0000000000000029-2"]]
 body = '{"c":[3]}'
 
 [[deliver]]
@@ -312,19 +312,19 @@ expect = { acked = 3 }
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "44ddaad1c7bf60f1c6550b777686676f-0000000000000029-0"]]
 body = "{\"msg\":\"first\nsecond\"}"
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "74d46a6bbeffe0a5f318e1e78b2a83f4-0000000000000029-1"]]
 body = "{\"msg\":\"\n\n\"}"
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "4a717e57dab36e163f6a4796625bdd60-0000000000000029-2"]]
 body = '{"n":3}'
 
 [[deliver]]
@@ -363,13 +363,13 @@ expect = { acked = 3 }
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a49ecbe5f03ded8274882769cf0a4b1d-0000000000000029-0"]]
 body = '{"n":1}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-2"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "4a717e57dab36e163f6a4796625bdd60-0000000000000029-2"]]
 body = '{"n":3}'
 
 [[deliver]]
@@ -416,6 +416,7 @@ lines = ['{"n":1}', '{"n":2}', '{"n":3}']
 expect = { acked = 1 }
 [deliver.observe]
 seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+logs = [{ level = "warn", contains = "request-log webhook https://***@hooks.example/***?*** could not be reached (line 1)", code = "BUSBAR-busbar-export-webhook-7072", count = 1 }]
 
 [[deliver]]
 name = "a permanent refusal (400) of the first line is refused to core, not acknowledged"
@@ -469,6 +470,7 @@ lines = ['{"n":1}', '{"n":2}', '{"n":3}', '{"n":4}']
 expect = { acked = 1 }
 [deliver.observe]
 seen = [{ op = "fetch", dest = "https://hooks.example/ingest?k=1" }, { op = "fetch", dest = "https://hooks.example/ingest?k=1" }]
+logs = [{ level = "warn", contains = "answered status 401; receiver refused this delivery (line 1)", code = "BUSBAR-busbar-export-webhook-7071", count = 1 }]
 
 # A case parks one FETCH, used once (busbar-plugin-test/src/fake_needs/parked_fetch.rs:49 "parked FETCH gate was
 # already used"; CASES-FORMAT.md "park": "that FETCH, after any scripted ones for the same method and URL, never
@@ -498,13 +500,13 @@ expect = "cancelled"
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a49ecbe5f03ded8274882769cf0a4b1d-0000000000000029-0"]]
 body = '{"n":1}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a49ecbe5f03ded8274882769cf0a4b1d-0000000000000029-0"]]
 body = '{"n":1}'
 
 [[deliver]]
@@ -533,19 +535,19 @@ expect = "cancelled"
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a49ecbe5f03ded8274882769cf0a4b1d-0000000000000029-0"]]
 body = '{"n":1}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-1"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "5160bd14635761f4b7716aa804aab926-0000000000000029-1"]]
 body = '{"n":2}'
 
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-000000000000002a-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "2adb4dc821182f8ef5138b2c81f17ea7-000000000000002a-0"]]
 body = '{"n":2}'
 
 # Core never opens a 1.x literal at a D_SECRET_PATH: its binder refuses it ("... is not a secret reference",
@@ -567,7 +569,7 @@ expect = "cancelled"
 [[deliver.observe.fetches]]
 method = "POST"
 url = "https://hooks.example/ingest?k=1"
-headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "b2bd7dc5201450c9ae1bcb8a11e942f2-0000000000000029-0"]]
+headers = [["authorization", "Basic dXNlcjpwQHNz"], ["content-type", "application/json"], ["x-api-key", "tok-123"], ["idempotency-key", "a49ecbe5f03ded8274882769cf0a4b1d-0000000000000029-0"]]
 body = '{"n":1}'
 
 # former deployment.rs (delivery after the host stamps the deployment: one FETCH, acked 1).

@@ -75,10 +75,15 @@ A refusal names the field and never echoes its value.
 
 ## Behavior
 
-The sink carries only the `logs` stream. Busbar core owns batching, delivery identity, retry scheduling and
-backoff, the attempt budget, per-delivery deadlines, queue admission, egress and TLS policy, and secret custody.
-Canonical serving uses core's defaults, including a 30-second deadline per delivery call, with a bounded queue
-of waiting lines and one delivery call at a time per instance.
+The sink carries only the `logs` stream. Busbar core owns batching, delivery identity, retry, per-delivery deadlines,
+queue admission, egress and TLS policy, and secret custody. Canonical serving uses core's defaults, including a
+30-second deadline per delivery call, with a bounded queue of waiting lines and one delivery call at a time per
+instance.
+
+**Busbar 1.6.0 core offers each set of lines once.** It does not offer unacknowledged lines again: it drops them and
+counts them in `busbar_export_dropped_total`. One failed POST can therefore drop the rest of a batch (up to 256
+lines). The sink keeps the retry contract below (stable keys, prefix acknowledgements, retry facts) for a core that
+does offer them again.
 
 ### Requests
 
@@ -87,19 +92,21 @@ Each line is POSTed in order, as the compact JSON line it is, with:
 - `authorization: Basic …` when the URL carries userinfo (the userinfo itself never rides in the URL);
 - `content-type: application/json`;
 - the optional `auth_header`;
-- `idempotency-key: <prefix>-<delivery>-<line>`.
+- `idempotency-key: <mac>-<delivery>-<line>`.
 
-`<prefix>` is the first 16 bytes of HMAC-SHA256 as 32 lowercase hex digits, keyed by the deployment ID, over the
-ASCII string `busbar.export.idempotency.v1`, one zero byte, and the normalized FETCH URL (no userinfo, no
-fragment). `<delivery>` is core's delivery ID as 16 hex digits and `<line>` is the record's decimal index in
-that set, so a whole-set resend reuses the same keys. A delivery before the deployment is stamped returns
-`F_BUSY` with a `Retry-After` of 1 s and sends nothing.
+`<delivery>` is core's delivery ID as 16 hex digits and `<line>` is the record's decimal index in that set. `<mac>` is
+the first 16 bytes, as 32 lowercase hex digits, of HMAC-SHA256 keyed by the deployment ID over these bytes in order:
+the ASCII string `busbar.export.idempotency.v2`, one zero byte, the normalized FETCH URL (no userinfo, no fragment),
+one zero byte, the delivery ID (8 bytes, big-endian), the line index (4 bytes, big-endian), and the POST body.
 
-**Duplicate delivery after a partial ACK.** If the receiver commits a POST but its response is lost
-after earlier records were consumed, core retries the suffix under a new delivery ID if attempts remain.
-The line index restarts at zero. The plugin receives neither the original ID nor the starting offset,
-so the same record arrives with a different `Idempotency-Key`. Receivers that need to suppress these
-duplicates should also deduplicate by a stable, unique event ID in the log record when available.
+Core numbers deliveries from 1 in every process, so a restart, or a second node on the same store, repeats delivery
+IDs. The MAC covers the record, so different records get different keys, and resending the same set reuses its keys.
+Only a byte-identical record at the same delivery ID and index repeats a key. A delivery before the deployment is
+stamped returns `F_BUSY` with a `Retry-After` of 1 s and sends nothing.
+
+**One record, two keys.** A record that core offers again as part of another set has another delivery ID or index, so
+it arrives with a different `Idempotency-Key`. Receivers that need to suppress such duplicates should also
+deduplicate by a stable, unique event ID in the log record when available.
 
 Every POST is status-only: the host returns the response status and headers and closes the connection without
 reading the response body. Empty records are not POSTed but still count toward the acknowledged prefix. A batch
@@ -114,24 +121,19 @@ empty records. A refused line is never counted as delivered.
 - **408, 425, 429, 5xx, or a transport failure** stops the batch at that line. With no records consumed, the
   sink returns the failure with its facts: for an HTTP status, the status and any valid `Retry-After`
   (delta-seconds only: ASCII digits that fit in an unsigned 64-bit integer, optional surrounding spaces or
-  tabs). Core keeps the delivery ID when it resends the whole set.
-- **After consuming records**, a stop reports only the prefix count. If attempts remain, core offers the suffix
-  under a fresh delivery ID; otherwise it drops the suffix. Both a whole-set retry and a suffix delivery
-  increment `attempt`.
-- **Any other non-2xx** (for example 400, 401, 403, 404, 413, 422) is a permanent refusal. As the first record
-  of a delivery, the sink logs a warning with `BUSBAR-busbar-export-webhook-7071` and answers `REFUSED`
-  (`R_DENIED`, diagnostic 7071). Core does not retry the refusal on the same binding; it drops the remaining
-  set with reason `refused` and counts those lines in `busbar_export_dropped_total`. (If a reload replaced the
-  instance's binding during the call, core may instead offer the set to its successor.) After a delivered prefix,
-  only the prefix is acknowledged; if attempts remain, core offers the rest under a fresh delivery ID, and that
-  attempt starts again at the refused line (with the attempt budget spent, core drops the rest as
-  `attempts_exhausted`). The stop applies only to the current call: lines after the refused line are not POSTed
-  in that call, but a later suffix attempt or a successor binding POSTs the refused line again and, if it
-  receives a 2xx, continues to the lines after it. When core drops the set, the unsent lines are counted in the
-  same drop.
+  tabs). Core drops the set with reason `attempts_exhausted`.
+- **Any other non-2xx** (for example 400, 401, 403, 404, 413, 422) is a permanent refusal and also stops the batch
+  at that line. With no records consumed, the sink answers `REFUSED` (`R_DENIED`, diagnostic 7071) and core drops
+  the set with reason `refused`.
 - **Host refusal of the target** with an empty prefix returns `REFUSED` with diagnostic 7070. Timeouts,
   unreachable or TLS failures, and size or quota limits with an empty prefix return `FAILED` with diagnostic
-  7072. After any record has been consumed, each of these returns only the prefix `ACK`, with no diagnostic.
+  7072.
+- **After consuming records**, each of these stops reports only the prefix count, with no diagnostic in the answer.
+  Core drops the lines after the prefix with reason `refused`, whatever stopped the batch.
+
+Each of these stops logs one warning, whether or not records were consumed: the cause, the masked target, the index
+of the line it stopped at and, except for a retryable HTTP status, the diagnostic number. Core keeps neither the text
+nor the number of the answer, so this warning is where the cause shows.
 
 ### Diagnostics
 
@@ -140,11 +142,13 @@ Defined in [docs/diagnostics.json](docs/diagnostics.json):
 | code | meaning |
 |---|---|
 | `BUSBAR-busbar-export-webhook-7070` | The host refused the webhook target (egress or transport policy). Fix `url`. |
-| `BUSBAR-busbar-export-webhook-7071` | A permanent (non-retryable, non-2xx) HTTP status refused the first record of a delivery, and the sink answered `REFUSED`. Core then drops the set or, after a reload, may offer it to a successor binding. |
+| `BUSBAR-busbar-export-webhook-7071` | A permanent (non-retryable, non-2xx) HTTP status refused a line, and the sink stopped there. Core drops that line and the rest of its set. |
 | `BUSBAR-busbar-export-webhook-7072` | Transport error (connection, timeout, TLS, DNS) or a size or quota limit. |
 | `BUSBAR-busbar-export-webhook-7109` | Retired: a reload no longer cuts a delivery in flight. |
 
-Watch `busbar_export_dropped_total{reason="refused"}` for lines lost to receiver refusals.
+Watch `busbar_export_dropped_total` under both reasons: `attempts_exhausted` counts sets that failed on their first
+line, and `refused` counts receiver refusals and also every line after a delivered prefix, outages included. The
+sink's warnings tell them apart.
 
 ## Security
 
@@ -157,7 +161,8 @@ Watch `busbar_export_dropped_total{reason="refused"}` for lines lost to receiver
 - **Ambiguous URLs.** A URL with credentials must use the `scheme://` authority spelling (HTTPS, or the HTTP scheme the parser also accepts); a literal
   `@` after the authority, or more than one in it, is refused. Percent-encode reserved delimiters in credentials.
 - **Fragments** are removed from the FETCH destination and from the idempotency-key input.
-- **Secrets in custody.** The URL, Basic credentials and the resolved header value live in wiped buffers. The
+- **Secrets in custody.** The URL, Basic credentials and the resolved header value live in wiped buffers. Userinfo is
+  cut from the URL before it is parsed, so the URL parser never holds the credential. The
   `auth_header` secret is fetched when the instance opens and for each delivery that holds at least one record
   and passes the stream, deployment-stamp, and batch framing and count checks (a delivery that fails any of
   those checks, or holds zero records, skips the lookup); it is never retained.
@@ -202,7 +207,8 @@ A current bag needs no rewrite.
   `fetch_golden.txt` for full and partial ACKs, refusals, retry metadata and transport errors.
 - Stamped delivery (`export-webhook-plugin/tests/every_line_posted.rs`): on a stamped deployment, every line is
   POSTed in order with the auth header and its `Idempotency-Key`, each delivery is acknowledged whole, and a
-  zero-record delivery acknowledges 0 without a secret lookup.
+  zero-record delivery acknowledges 0 without a secret lookup. Different lines under one delivery ID and
+  index get different keys, a malformed batch is refused before any POST, and every stop logs its cause.
 - Conformance cases ([`testing/conformance/cases.toml`](testing/conformance/cases.toml)), run against the built
   release image through the real loader: the export suite, migration, the settings, header and credential
   refusals, and the exact POST requests, acks, refusals, logs and deployment behavior of `deliver`.
