@@ -24,13 +24,14 @@ fn method(slot: usize) -> u8 {
     u8::try_from(slot).expect("a method slot below 56")
 }
 
-struct Recorder {
-    log: String,
+/// Transcript of every entry crossing, one line each.
+pub struct Recorder {
+    pub log: String,
     block: Vec<u8>,
 }
 
 impl Recorder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             log: String::new(),
             block: vec![0; MAX_OUT],
@@ -117,7 +118,8 @@ pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u
     out
 }
 
-fn admit<K: Kind>(
+/// Records describe, the dry-run check and the open; `None` when the open yields no instance.
+pub fn admit<K: Kind>(
     rec: &mut Recorder,
     host: &'static Host,
     plugin: &'static LinkedPlugin,
@@ -223,8 +225,9 @@ pub struct Deliver<'a> {
     pub lines: &'a [&'a [u8]],
 }
 
+/// Records one `deliver` of `batch` as written, stated to hold `stated` lines.
 #[allow(clippy::too_many_arguments)]
-fn deliver(
+pub fn deliver(
     rec: &mut Recorder,
     inst: &Instance<busbar_plugin_sdk::export::Marker>,
     n: usize,
@@ -252,30 +255,6 @@ fn deliver(
         pack,
         answer,
     );
-}
-
-/// Opens the sink and delivers one `batch` as written, stated to hold `stated` lines: what core never sends.
-#[allow(dead_code)] // wire_golden.rs shares this module and has no such delivery
-pub fn deliver_as_written(
-    host: &'static Host,
-    plugin: &'static LinkedPlugin,
-    settings: &[u8],
-    batch: &[u8],
-    stated: u32,
-    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
-) -> String {
-    let mut rec = Recorder::new();
-    let inst =
-        admit::<busbar_plugin_sdk::export::Marker>(&mut rec, host, plugin, settings, &mut answer)
-            .expect("the sink opens");
-    let d = Deliver {
-        stream: 1,
-        delivery: 1,
-        attempt: 1,
-        lines: &[],
-    };
-    deliver(&mut rec, &inst, 0, &d, batch, stated, 16, &mut answer);
-    rec.log
 }
 
 /// Records the wire transcript for describe, check, open, delivers, renders, and confirms.

@@ -628,14 +628,33 @@ fn a_malformed_batch_is_refused_whole_before_any_post() {
         (tag::TEXT, 3, "core stated 3 lines"),
         (tag::PAIR, 2, "found record tag"),
     ] {
-        let log = golden::deliver_as_written(
+        let mut answer = |_: &[u8]| -> Vec<u8> { panic!("{text}: nothing may be posted") };
+        let mut rec = golden::Recorder::new();
+        let inst = golden::admit::<busbar_plugin_sdk::export::Marker>(
+            &mut rec,
             &HOST,
             &busbar_export_webhook_plugin::PLUGIN,
             br#"{"url":"https://receiver.example/ingest"}"#,
+            &mut answer,
+        )
+        .expect("the sink opens");
+        let deliver = Deliver {
+            stream: LOGS,
+            delivery: 1,
+            attempt: 1,
+            lines: &[],
+        };
+        golden::deliver(
+            &mut rec,
+            &inst,
+            0,
+            &deliver,
             batch(second).as_bytes(),
             stated,
-            |_| panic!("{text}: nothing may be posted"),
+            16,
+            &mut answer,
         );
+        let log = rec.log;
         assert_eq!(
             delivered(&log, 0),
             (busbar_plugin_sdk::types::Status::REFUSED.0, None),
