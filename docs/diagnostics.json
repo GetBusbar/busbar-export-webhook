@@ -5,7 +5,7 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-target-refused",
     "title": "Webhook log target refused by the host",
-    "summary": "The host refused the webhook exporter's target due to egress or transport policy. The sink includes this diagnostic in its returned refusal when the delivery stops before consuming a record. After a positive prefix, the sink returns its count. Core offers the suffix under a fresh delivery ID if attempts remain and drops it if the attempt budget is exhausted.",
+    "summary": "The host refused the webhook exporter's target due to egress or transport policy. The sink stops at that line and logs a warning with this diagnostic, the masked target and the line index. If no record was consumed, its refusal carries the diagnostic too; after a positive prefix it acknowledges only the prefix. Core offers a set once and drops the lines not acknowledged.",
     "action": "Fix the named webhook exporter's `url` (a destination the host's egress and transport policy admit) and reload the configuration.",
     "since": "1.6.0",
     "retired": false
@@ -16,8 +16,8 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-line-dropped",
     "title": "Webhook receiver refused a delivery",
-    "summary": "The receiver returned a non-2xx status outside 408, 425, 429 and 5xx. The sink stops at that line. If it is the first record, the sink warns and returns REFUSED. Core drops the set on the same binding or may offer it to a successor after a reload. After a positive prefix, the sink acknowledges only that prefix. Core retries the suffix under a fresh delivery ID if attempts remain.",
-    "action": "Check the receiver’s authentication, path and accepted payloads. Use busbar_export_dropped_total{reason=\"refused\"} to count lines core dropped due to refusals.",
+    "summary": "The receiver returned a non-2xx status outside 408, 425, 429 and 5xx. The sink stops at that line and logs a warning with this diagnostic, the status, the masked target and the line index. If no record was consumed, it returns REFUSED; after a positive prefix it acknowledges only the prefix. Core offers a set once and drops the lines not acknowledged.",
+    "action": "Check the receiver’s authentication, path and accepted payloads. busbar_export_dropped_total{reason=\"refused\"} counts the lines core dropped, along with every other line dropped after an acknowledged prefix.",
     "since": "1.6.0",
     "retired": false
   },
@@ -27,8 +27,8 @@
     "plugin": "busbar-export-webhook",
     "slug": "webhook-delivery-transport-error",
     "title": "Webhook log delivery transport error",
-    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size or quota limit. If the sink stops before consuming a record, it includes this diagnostic in the returned failure. Core keeps the delivery ID and increments the attempt for a transport retry. A returned limit failure drops the set. After a positive prefix, the sink returns only its count. Core offers the suffix with a fresh delivery ID and a higher attempt if attempts remain and drops it if the attempt budget is exhausted.",
-    "action": "Check the receiver's reachability and any applicable size or quota limits. Core applies its retry schedule and attempt limit.",
+    "summary": "A request-log webhook POST failed with a transport error (connection, timeout, TLS or DNS) or hit a size or quota limit. The sink stops at that line and logs a warning with this diagnostic, the masked target and the line index. If no record was consumed, its failure carries the diagnostic too; after a positive prefix it acknowledges only the prefix. Core offers a set once and drops the lines not acknowledged: as attempts_exhausted when no record was consumed, as refused after a prefix.",
+    "action": "Check the receiver's reachability and any applicable size or quota limits. Lines already dropped are not sent again.",
     "since": "1.6.0",
     "retired": false
   },

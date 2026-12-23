@@ -30,7 +30,7 @@ pub fn check(batch: Lines<'_>, lines: u32) -> Result<(), Fail> {
     Ok(())
 }
 
-const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v1\0";
+const KEY_DOMAIN: &[u8] = b"busbar.export.idempotency.v2\0";
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
@@ -43,54 +43,71 @@ fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-pub fn hex_prefix(prefix: &[u8; 16]) -> [u8; 32] {
-    let mut hex = [0; 32];
-    write_hex_lower(prefix, &mut hex);
-    hex
-}
-
-/// In-place buffer for `<32-hex-prefix>-<16-hex-delivery>-<decimal-line>` (max 60 bytes).
-pub struct DeliveryKey([u8; 60]);
-
-impl DeliveryKey {
-    pub fn new(prefix: &[u8; 32], delivery: u64) -> Self {
-        let mut key = [0; 60];
-        key[..32].copy_from_slice(prefix);
-        key[32] = b'-';
-        write_hex_lower(&delivery.to_be_bytes(), &mut key[33..49]);
-        key[49] = b'-';
-        Self(key)
-    }
-
-    pub fn line(&mut self, index: u32) -> &[u8] {
-        let mut decimal = itoa::Buffer::new();
-        let digits = decimal.format(index).as_bytes();
-        let end = 50 + digits.len();
-        self.0[50..end].copy_from_slice(digits);
-        &self.0[..end]
-    }
-}
-
-/// Derives the 16-byte destination-scoped prefix via host HMAC-SHA256; returns `F_BUSY` with
-/// `Retry-After: 1` while the deployment ID is unstamped.
-pub fn prefix_for(
-    deployment: Option<[u8; 16]>,
-    mac_prefix: impl FnOnce(&[u8], &[&[u8]]) -> Option<[u8; 16]>,
-    url: &str,
-) -> Result<[u8; 16], Fail> {
-    let Some(deployment) = deployment else {
-        return Err(Fail::failed_because(
+/// The deployment ID that scopes every key; `F_BUSY` with `Retry-After: 1` until the host stamps it.
+pub fn stamped(deployment: Option<[u8; 16]>) -> Result<[u8; 16], Fail> {
+    deployment.ok_or_else(|| {
+        Fail::failed_because(
             failed::F_BUSY,
             "the request-log webhook waits for the deployment to be stamped",
         )
-        .with_fact(fact::FACT_RETRY_AFTER_S, 1));
-    };
-    mac_prefix(&deployment, &[KEY_DOMAIN, url.as_bytes()]).ok_or_else(|| {
-        Fail::failed_because(
-            failed::F_INTERNAL,
-            "the request-log webhook could not derive its delivery key",
-        )
+        .with_fact(fact::FACT_RETRY_AFTER_S, 1)
     })
+}
+
+/// One delivery's `Idempotency-Key`s, written in place: `<32-hex-mac>-<16-hex-delivery>-<decimal-line>`
+/// (max 60 bytes).
+///
+/// A delivery ID is not unique in a deployment (each process counts from 1), so the MAC covers the line:
+/// different lines never share a key, and a resend of the same set reuses its keys.
+pub struct DeliveryKey {
+    deployment: [u8; 16],
+    delivery: u64,
+    text: [u8; 60],
+}
+
+impl DeliveryKey {
+    pub fn new(deployment: [u8; 16], delivery: u64) -> Self {
+        let mut text = [0; 60];
+        text[32] = b'-';
+        write_hex_lower(&delivery.to_be_bytes(), &mut text[33..49]);
+        text[49] = b'-';
+        Self {
+            deployment,
+            delivery,
+            text,
+        }
+    }
+
+    /// The key of `line` at `index`; `mac` is HMAC-SHA256 cut to 16 bytes, over the concatenated parts.
+    pub fn line(
+        &mut self,
+        mac: impl FnOnce(&[u8], &[&[u8]]) -> Option<[u8; 16]>,
+        url: &str,
+        index: u32,
+        line: &[u8],
+    ) -> Result<&[u8], Fail> {
+        // The URL holds no NUL and the integers are fixed-width, so no two inputs concatenate alike.
+        let parts: [&[u8]; 6] = [
+            KEY_DOMAIN,
+            url.as_bytes(),
+            b"\0",
+            &self.delivery.to_be_bytes(),
+            &index.to_be_bytes(),
+            line,
+        ];
+        let mac = mac(&self.deployment, &parts).ok_or_else(|| {
+            Fail::failed_because(
+                failed::F_INTERNAL,
+                "the request-log webhook could not derive its delivery key",
+            )
+        })?;
+        write_hex_lower(&mac, &mut self.text[..32]);
+        let mut decimal = itoa::Buffer::new();
+        let digits = decimal.format(index).as_bytes();
+        let end = 50 + digits.len();
+        self.text[50..end].copy_from_slice(digits);
+        Ok(&self.text[..end])
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,11 +141,11 @@ pub fn upstream_fail(target: &str, status: u16, headers: &[(String, SecureVec)])
     crate::cold::upstream_fail(target, status, retry_after(headers))
 }
 
-/// Returns the partial ACK count if any records were consumed; builds `fail` only when `accepted == 0`.
-pub fn stopped(accepted: u32, fail: impl FnOnce() -> Fail) -> Result<u64, Fail> {
-    if accepted == 0 {
-        Err(fail())
+/// The answer of a delivery that stopped at `line`: `fail` when nothing was consumed, else the prefix count.
+pub fn stopped(line: u32, fail: Fail) -> Result<u64, Fail> {
+    if line == 0 {
+        Err(fail)
     } else {
-        Ok(u64::from(accepted))
+        Ok(u64::from(line))
     }
 }

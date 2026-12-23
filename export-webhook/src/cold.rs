@@ -56,8 +56,14 @@ pub(crate) fn refused_fail(target: &str, status: u16) -> Fail {
 }
 
 #[cold]
-pub(crate) fn refused_text(target: &str, status: u16) -> String {
-    format!("request-log webhook {target} answered status {status}; receiver refused this delivery")
+pub(crate) fn refused_text(target: &str, status: u16, line: u32) -> String {
+    format!("request-log webhook {target} answered status {status}; receiver refused this delivery (line {line})")
+}
+
+/// Why a delivery stopped at `line` (its index in the set), for the log.
+#[cold]
+pub(crate) fn stop_text(fail: &Fail, line: u32) -> String {
+    format!("{} (line {line})", fail.text())
 }
 
 /// Formats a step failure using the masked target name.

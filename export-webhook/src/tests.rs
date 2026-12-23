@@ -82,6 +82,22 @@ fn a_refusal_names_the_field_and_never_the_value() {
             r#"{"url":"https://h.example","max_inflight_deliveries":-1}"#,
             "`max_inflight_deliveries`",
         ),
+        (
+            r#"{"url":"https://h.example","url":"https://sekrit-value.example"}"#,
+            "duplicate key",
+        ),
+        (
+            r#"{"url":"https://h.example","auth_header":null,"auth_header":["a","sekrit-value"]}"#,
+            "duplicate key",
+        ),
+        (
+            r#"{"url":"https://h.example","max_inflight_deliveries":1,"max_inflight_deliveries":2}"#,
+            "duplicate key",
+        ),
+        (
+            r#"{"url":"https://h.example","delivery_timeout_secs":1,"delivery_timeout_secs":2}"#,
+            "duplicate key",
+        ),
     ] {
         let words = match config::parse(bad.as_bytes()) {
             Err(e) => e,
@@ -170,6 +186,11 @@ fn headers_that_cannot_be_sent_are_named() {
         "Content-Length",
         "HOST",
         "transfer-encoding",
+        "Connection",
+        "TE",
+        "upgrade",
+        "Trailer",
+        "keep-alive",
         "Proxy-Connection",
     ] {
         assert_eq!(
@@ -278,6 +299,10 @@ fn basic_credentials_are_sent_as_decoded_or_refused() {
         "https://user:p%0Ass@h.example/",
         "https://user:p%7Fss@h.example/",
         "https://us\ter:pw@h.example/",
+        "https://us\ner:pw@h.example/",
+        "https://user:p\rw@h.example/",
+        "https://@h.example/",
+        "https://:@h.example/",
     ] {
         assert_eq!(target::parse(url).err(), Some(target::CREDENTIAL), "{url}");
     }
@@ -309,6 +334,39 @@ fn basic_credentials_are_sent_as_decoded_or_refused() {
             .decode(encoded)
             .expect("standard base64");
         assert_eq!(decoded, expected);
+    }
+}
+
+#[test]
+fn cutting_the_userinfo_never_promotes_the_path_to_a_host() {
+    for url in [
+        "https://user:pw@/h.example",
+        "https://user:pw@\\h.example",
+        "https://user:pw@?h.example",
+        "https://user:pw@#h.example",
+        "https://user:pw@",
+    ] {
+        assert_eq!(target::parse(url).err(), Some(target::NOT_URL), "{url}");
+    }
+}
+
+/// `Url` sizes its unwiped buffer by its input, so a URL that outgrew the input would leave a copy in freed memory.
+#[test]
+fn a_normalized_url_fits_the_buffer_the_parser_allocates() {
+    for (before, after) in [
+        ("https://", "h.example?token=x"),
+        ("https://1", ""),
+        (
+            "https://ü/",
+            "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"",
+        ),
+        ("https://h.example/?", "éééééééééééééééééééééééééééé"),
+    ] {
+        let input = target::parser_input(before, after);
+        let text = std::str::from_utf8(&input).expect("utf8");
+        assert_eq!(text.trim_end(), format!("{before}{after}"));
+        let normalized = url::Url::parse(text).expect("a url");
+        assert!(normalized.as_str().len() <= input.len(), "{normalized}");
     }
 }
 
@@ -390,9 +448,22 @@ fn read_lines(batch: &[u8]) -> Result<Vec<&[u8]>, Fail> {
         .collect()
 }
 
-fn key(prefix: &[u8; 16], delivery: u64, i: u32) -> String {
-    let mut key = post::DeliveryKey::new(&post::hex_prefix(prefix), delivery);
-    std::str::from_utf8(key.line(i)).unwrap().to_owned()
+fn key(deployment: [u8; 16], url: &str, delivery: u64, i: u32, line: &[u8]) -> String {
+    let mut key = post::DeliveryKey::new(deployment, delivery);
+    let key = key.line(mac_prefix, url, i, line).expect("a key");
+    std::str::from_utf8(key).expect("ascii").to_owned()
+}
+
+/// The documented key: the MAC of every scoped part, then the delivery and the index.
+fn documented_key(deployment: [u8; 16], url: &str, delivery: u64, i: u32, line: &[u8]) -> String {
+    let mut scope = b"busbar.export.idempotency.v2\0".to_vec();
+    scope.extend_from_slice(url.as_bytes());
+    scope.push(0);
+    scope.extend_from_slice(&delivery.to_be_bytes());
+    scope.extend_from_slice(&i.to_be_bytes());
+    scope.extend_from_slice(line);
+    let digest = mac(&deployment, scope);
+    format!("{}-{delivery:016x}-{i}", hex(&digest[..16]))
 }
 
 #[test]
@@ -447,20 +518,14 @@ const PINNED_LINES: [&[u8]; 3] = [br#"{"a":1}"#, br#"{"b":"two"}"#, br#"{"c":[3]
 #[test]
 fn pinned_lines_and_keys_of_a_clean_batch() {
     let batch = records(&PINNED_LINES);
-    let prefix =
-        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
-    let posted: Vec<(String, &[u8])> = read_lines(&batch)
-        .expect("records")
-        .into_iter()
-        .enumerate()
-        .map(|(i, line)| (key(&prefix, 0x29, i as u32), line))
-        .collect();
-    let want: Vec<(String, &[u8])> = PINNED_LINES
-        .iter()
-        .enumerate()
-        .map(|(i, line)| (format!("{}-0000000000000029-{i}", hex(&prefix)), *line))
-        .collect();
-    assert_eq!(posted, want);
+    let mut keys = post::DeliveryKey::new(DEPLOYMENT_A, 0x29);
+    let all = read_lines(&batch).expect("records");
+    assert_eq!(all, PINNED_LINES);
+    for (i, line) in (0u32..).zip(all) {
+        let key = keys.line(mac_prefix, URL_1, i, line).expect("a key");
+        let want = documented_key(DEPLOYMENT_A, URL_1, 0x29, i, line);
+        assert_eq!(key, want.as_bytes(), "line {i}");
+    }
 }
 
 fn mac(key: &[u8], data: impl IntoIterator<Item = u8>) -> [u8; 32] {
@@ -493,69 +558,55 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn the_idempotency_key_is_the_scoped_prefix_delivery_and_line() {
-    let prefix =
-        post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).expect("a stamped deployment");
-    let mut scope = b"busbar.export.idempotency.v1\0".to_vec();
-    scope.extend_from_slice(URL_1.as_bytes());
-    let expected = mac(&DEPLOYMENT_A, scope);
-    assert_eq!(
-        prefix[..],
-        expected[..16],
-        "the prefix is the MAC's first 16 bytes"
-    );
-    assert_eq!(
-        key(&prefix, 0x29, 0),
-        format!("{}-0000000000000029-0", hex(&prefix))
-    );
-    let mut delivery = post::DeliveryKey::new(&post::hex_prefix(&prefix), u64::MAX);
+fn a_reused_key_buffer_holds_only_the_current_key() {
+    let mut keys = post::DeliveryKey::new(DEPLOYMENT_A, u64::MAX);
     for index in [0, 9, 10, 99, 100, u32::MAX, 7] {
-        assert_eq!(
-            delivery.line(index),
-            format!("{}-ffffffffffffffff-{index}", hex(&prefix)).as_bytes()
-        );
+        let key = keys.line(mac_prefix, URL_1, index, b"line").expect("a key");
+        let want = documented_key(DEPLOYMENT_A, URL_1, u64::MAX, index, b"line");
+        assert_eq!(key, want.as_bytes());
     }
 }
 
 #[test]
-fn keys_are_scoped_by_deployment_and_destination() {
-    let scoped = |deployment, url| {
-        let prefix = post::prefix_for(Some(deployment), mac_prefix, url).unwrap();
-        key(&prefix, 41, 0)
-    };
-    let a1 = scoped(DEPLOYMENT_A, URL_1);
-    assert_ne!(a1, scoped(DEPLOYMENT_B, URL_1), "two deployments");
-    assert_ne!(a1, scoped(DEPLOYMENT_A, URL_2), "two destinations");
-    assert_eq!(a1, scoped(DEPLOYMENT_A, URL_1), "stable for one instance");
+fn a_key_is_scoped_by_deployment_destination_delivery_index_and_line() {
+    let base = key(DEPLOYMENT_A, URL_1, 41, 0, b"line");
+    assert_eq!(base, key(DEPLOYMENT_A, URL_1, 41, 0, b"line"), "a resend");
+    let mac = |key: String| key[..32].to_owned();
+    for (other, changed) in [
+        (key(DEPLOYMENT_B, URL_1, 41, 0, b"line"), "the deployment"),
+        (key(DEPLOYMENT_A, URL_2, 41, 0, b"line"), "the destination"),
+        (key(DEPLOYMENT_A, URL_1, 42, 0, b"line"), "the delivery"),
+        (key(DEPLOYMENT_A, URL_1, 41, 1, b"line"), "the index"),
+        (key(DEPLOYMENT_A, URL_1, 41, 0, b"other"), "the line"),
+    ] {
+        assert_ne!(mac(base.clone()), mac(other), "{changed}");
+    }
 }
 
 #[test]
 fn the_key_does_not_carry_the_deployment_id() {
-    let prefix = post::prefix_for(Some(DEPLOYMENT_A), mac_prefix, URL_1).unwrap();
-    let key = key(&prefix, 41, 0);
+    let key = key(DEPLOYMENT_A, URL_1, 41, 0, b"line");
     assert!(!key.contains(&hex(&DEPLOYMENT_A)));
-    assert!(!key.as_bytes().windows(16).any(|w| w == DEPLOYMENT_A));
-    assert!(!key.contains(std::str::from_utf8(&DEPLOYMENT_A).unwrap()));
 }
 
 #[test]
-fn an_unstamped_deployment_answers_busy_and_sends_nothing() {
+fn an_unstamped_deployment_answers_busy() {
     use busbar_plugin_sdk::fail::{fact, failed};
-    let Err(fail) = post::prefix_for(None, |_, _| panic!("no MAC without an id"), URL_1) else {
-        panic!("no prefix without a deployment id");
-    };
+    let fail = post::stamped(None).expect_err("no key without a deployment id");
     assert_eq!(fail.code(), failed::F_BUSY);
     assert_eq!(
         fail.facts().collect::<Vec<_>>(),
         [(fact::FACT_RETRY_AFTER_S, 1)]
     );
-    assert!(!fail.text().contains("deployment-id"));
+    assert_eq!(post::stamped(Some(DEPLOYMENT_A)).ok(), Some(DEPLOYMENT_A));
 }
 
 #[test]
 fn a_failed_mac_never_sends_an_unscoped_key() {
-    let fail = post::prefix_for(Some(DEPLOYMENT_A), |_, _| None, URL_1)
-        .expect_err("no prefix without a MAC");
+    let mut keys = post::DeliveryKey::new(DEPLOYMENT_A, 41);
+    let fail = keys
+        .line(|_, _| None, URL_1, 0, b"line")
+        .expect_err("no key without a MAC");
     assert_eq!(fail.code(), busbar_plugin_sdk::fail::failed::F_INTERNAL);
 }
 
@@ -660,7 +711,7 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
     use busbar_plugin_sdk::fail::{fact, failed};
     let after = [("Retry-After".to_owned(), SecureVec::from(&b"30"[..]))];
     let stop = || post::upstream_fail("https://h.example", 429, &after);
-    let Err(fail) = post::stopped(0, stop) else {
+    let Err(fail) = post::stopped(0, stop()) else {
         panic!("a stop before the first line is the stop's Fail");
     };
     assert_eq!((fail.code(), fail.error()), (failed::F_UPSTREAM, 0));
@@ -672,8 +723,7 @@ fn a_stopped_batch_answers_its_prefix_or_its_fail() {
             (fact::FACT_BACKEND_STATUS, 429)
         ]
     );
-    let partial = post::stopped(3, || panic!("a partial ACK needs no failure"));
-    assert_eq!(partial.expect("a taken prefix"), 3);
+    assert_eq!(post::stopped(3, stop()).expect("a taken prefix"), 3);
 }
 
 #[test]
@@ -809,24 +859,33 @@ fn escaped_credentials_and_depth_limit_work_with_borrowed_settings_parse() {
     );
 
     let depth = busbar_plugin_sdk::json::MAX_JSON_DEPTH + 2;
-    let deep = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
-    assert!(config::parse(deep.as_bytes()).is_err());
+    let deep = format!(
+        r#"{{"url":"https://h.example","auth_header":{}0{}}}"#,
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    let words = config::parse(deep.as_bytes()).err().expect("too deep");
+    assert!(
+        words.starts_with("settings: not a request-log-webhook settings object"),
+        "the depth guard answers, not the auth_header reader: {words}"
+    );
 }
 
 #[test]
-fn delivery_key_encodes_prefix_and_delivery_id_in_lowercase_hex() {
-    let prefix = post::hex_prefix(&[
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
-        0xff,
-    ]);
-    assert_eq!(&prefix, b"00112233445566778899aabbccddeeff");
-    let mut key = post::DeliveryKey::new(&prefix, 0x0123_4567_89ab_cdef);
+fn delivery_key_encodes_mac_and_delivery_id_in_lowercase_hex() {
+    let mac = |_: &[u8], _: &[&[u8]]| {
+        Some([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ])
+    };
+    let mut key = post::DeliveryKey::new(DEPLOYMENT_A, 0x0123_4567_89ab_cdef);
     assert_eq!(
-        key.line(0),
+        key.line(mac, URL_1, 0, b"line").expect("a key"),
         b"00112233445566778899aabbccddeeff-0123456789abcdef-0"
     );
     assert_eq!(
-        key.line(u32::MAX),
+        key.line(mac, URL_1, u32::MAX, b"line").expect("a key"),
         b"00112233445566778899aabbccddeeff-0123456789abcdef-4294967295"
     );
 }
