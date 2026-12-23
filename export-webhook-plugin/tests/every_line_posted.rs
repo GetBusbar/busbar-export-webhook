@@ -6,15 +6,16 @@
 
 mod golden;
 
-use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host::{level, Host};
 use busbar_plugin_sdk::host_side::driver::{decode_need, Need};
 use busbar_plugin_sdk::host_side::host_vt::{
-    host, set_deployment, CryptoOut, HostCrypto, Req, StreamDigest,
+    host, set_deployment, set_log_sink, CryptoOut, HostCrypto, Req, StreamDigest,
 };
 use busbar_plugin_sdk::need::op;
 use busbar_plugin_sdk::records::{tag, Records};
 use busbar_plugin_sdk::typed::egress;
 use golden::{need_res, Deliver};
+use std::cell::RefCell;
 
 /// Deterministic stand-in keyed MAC over concatenated parts.
 fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -118,6 +119,73 @@ fn delivered(log: &str, n: usize) -> (u32, Option<u64>) {
     (status, ack)
 }
 
+/// The key README documents: a MAC over the destination, the delivery, the index and the line, then the delivery and index.
+fn line_key(delivery: u64, index: u32, line: &[u8]) -> String {
+    let mac = mac(
+        &DEPLOYMENT,
+        &[
+            b"busbar.export.idempotency.v2\0",
+            URL.as_bytes(),
+            b"\0",
+            &delivery.to_be_bytes(),
+            &index.to_be_bytes(),
+            line,
+        ],
+    );
+    format!("{}-{delivery:016x}-{index}", hex(&mac[..16]))
+}
+
+thread_local! {
+    static LOGGED: RefCell<Vec<(u32, u32, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn record_log(_slot: Option<u32>, level: u32, error: u32, msg: &str) {
+    LOGGED.with_borrow_mut(|lines| lines.push((level, error, msg.to_owned())));
+}
+
+/// Opens a sink with no auth header, delivers `lines` as `delivery` and answers the POSTs from `replies` in order.
+/// Returns the transcript and each POST's `Idempotency-Key`.
+fn post_lines(delivery: u64, lines: &[&[u8]], replies: &[Vec<u8>]) -> (String, Vec<Vec<u8>>) {
+    let mut replies = replies.iter();
+    let mut keys = Vec::new();
+    let log = golden::export(
+        &HOST,
+        16,
+        &busbar_export_webhook_plugin::PLUGIN,
+        br#"{"url":"https://receiver.example/ingest"}"#,
+        &[Deliver {
+            stream: LOGS,
+            delivery,
+            attempt: 1,
+            lines,
+        }],
+        &[],
+        &[],
+        |answer| {
+            let mut results = Vec::new();
+            for rec in Records::new(answer) {
+                let rec = rec.expect("framed records");
+                if rec.tag != tag::NEED {
+                    continue;
+                }
+                let Need::Fetch(fetch) = decode_need(rec.body).expect("a valid NEED") else {
+                    panic!("a sink with no auth header asks only for its FETCH");
+                };
+                let key = fetch
+                    .headers
+                    .map(|h| h.expect("a header record").pair().expect("a pair"))
+                    .find(|(name, _)| *name == "idempotency-key")
+                    .expect("an idempotency key");
+                keys.push(key.1.to_vec());
+                results.extend_from_slice(replies.next().expect("unexpected FETCH"));
+            }
+            results
+        },
+    );
+    assert!(replies.next().is_none(), "unused FETCH reply:\n{log}");
+    (log, keys)
+}
+
 #[test]
 fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
     set_deployment(DEPLOYMENT);
@@ -210,15 +278,12 @@ fn a_receiver_gets_every_request_line_posted_with_the_auth_header() {
     distinct.dedup();
     assert_eq!(distinct.len(), lines.len(), "no line twice");
 
-    let prefix = hex(&mac(
-        &DEPLOYMENT,
-        &[&b"busbar.export.idempotency.v1\0"[..], URL.as_bytes()],
-    )[..16]);
     let keys: Vec<String> = batches
         .iter()
         .flat_map(|&(delivery, batch)| {
-            let prefix = prefix.clone();
-            (0..batch.len()).map(move |i| format!("{prefix}-{delivery:016x}-{i}"))
+            (0u32..)
+                .zip(batch)
+                .map(move |(i, line)| line_key(delivery, i, line))
         })
         .collect();
     for (k, (post, key)) in posted.iter().zip(&keys).enumerate() {
@@ -473,6 +538,78 @@ fn fetch_outcomes_match_the_wire_golden() {
                     "{first_result}/{second_result} delivery {n}"
                 );
             }
+        }
+    }
+}
+
+/// Every process numbers deliveries from 1, so a restart or a second node repeats a delivery ID and index.
+#[test]
+fn a_repeated_delivery_id_and_index_repeats_a_key_only_for_the_same_line() {
+    set_deployment(DEPLOYMENT);
+    let sent = need_res(op::FETCH, 0, 200, b"", &[]);
+    let key = |line: &[u8]| {
+        let (log, keys) = post_lines(1, &[line], std::slice::from_ref(&sent));
+        assert_eq!(delivered(&log, 0), (0, Some(1)), "{log}");
+        keys
+    };
+    let before = key(br#"{"request_id":"before-restart"}"#);
+    let after = key(br#"{"request_id":"after-restart"}"#);
+    assert_ne!(before, after, "a new line is not a duplicate of an old one");
+    assert_eq!(
+        before,
+        key(br#"{"request_id":"before-restart"}"#),
+        "a resend of the same line keeps its key"
+    );
+}
+
+/// Core keeps no cause from a partial ACK and only the status of a failed answer, so the sink must log it.
+#[test]
+fn a_stopped_delivery_warns_once_with_its_cause_target_and_line() {
+    set_deployment(DEPLOYMENT);
+    set_log_sink(record_log);
+    let lines: [&[u8]; 4] = [b"a", b"b", b"c", b"d"];
+    for (reply, number, cause) in [
+        (
+            need_res(op::FETCH, 0, 401, b"", &[]),
+            7071,
+            "answered status 401",
+        ),
+        (
+            need_res(op::FETCH, 0, 503, b"", &[]),
+            0,
+            "answered status 503",
+        ),
+        (
+            need_res(op::FETCH, 1, 0, b"", &[]),
+            7070,
+            "fix settings.url",
+        ),
+        (
+            need_res(op::FETCH, 3, 0, b"", &[]),
+            7072,
+            "did not answer in time",
+        ),
+    ] {
+        for taken in [0usize, 2] {
+            let mut replies = vec![need_res(op::FETCH, 0, 200, b"", &[]); taken];
+            replies.push(reply.clone());
+            LOGGED.take();
+            let (log, _) = post_lines(5, &lines, &replies);
+            let logged = LOGGED.take();
+            let [(at, error, text)] = logged.as_slice() else {
+                panic!("one warning for {cause} after {taken} lines: {logged:?}\n{log}");
+            };
+            assert_eq!((*at, *error), (level::WARN, number), "{text}");
+            for part in [
+                cause,
+                "https://receiver.example/***",
+                format!("(line {taken})").as_str(),
+            ] {
+                assert!(text.contains(part), "{part:?} in {text:?}");
+            }
+            assert!(!text.contains("ingest"), "the path stays masked: {text}");
+            let ack = (taken > 0).then_some(taken as u64);
+            assert_eq!(delivered(&log, 0).1, ack, "{log}");
         }
     }
 }
