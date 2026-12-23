@@ -223,6 +223,61 @@ pub struct Deliver<'a> {
     pub lines: &'a [&'a [u8]],
 }
 
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    rec: &mut Recorder,
+    inst: &Instance<busbar_plugin_sdk::export::Marker>,
+    n: usize,
+    d: &Deliver<'_>,
+    batch: &[u8],
+    stated: u32,
+    steps: usize,
+    answer: &mut impl FnMut(&[u8]) -> Vec<u8>,
+) {
+    use busbar_plugin_sdk::export as kind;
+    let mut bufs = ChainBufs::new();
+    let at = bufs.push(batch.to_vec());
+    let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
+        kind::pack::deliver(0, d.stream, d.delivery, d.attempt, stated, b.get(at), |c| {
+            f(c)
+        })
+    };
+    chain(
+        rec,
+        &format!("deliver.{n}"),
+        inst,
+        kind::slot::deliver,
+        steps,
+        bufs,
+        pack,
+        answer,
+    );
+}
+
+/// Opens the sink and delivers one `batch` as written, stated to hold `stated` lines: what core never sends.
+#[allow(dead_code)] // wire_golden.rs shares this module and has no such delivery
+pub fn deliver_as_written(
+    host: &'static Host,
+    plugin: &'static LinkedPlugin,
+    settings: &[u8],
+    batch: &[u8],
+    stated: u32,
+    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
+) -> String {
+    let mut rec = Recorder::new();
+    let inst =
+        admit::<busbar_plugin_sdk::export::Marker>(&mut rec, host, plugin, settings, &mut answer)
+            .expect("the sink opens");
+    let d = Deliver {
+        stream: 1,
+        delivery: 1,
+        attempt: 1,
+        lines: &[],
+    };
+    deliver(&mut rec, &inst, 0, &d, batch, stated, 16, &mut answer);
+    rec.log
+}
+
 /// Records the wire transcript for describe, check, open, delivers, renders, and confirms.
 #[allow(clippy::too_many_arguments)]
 pub fn export(
@@ -245,22 +300,15 @@ pub fn export(
         for line in d.lines {
             batch.put(tag::TEXT, line).expect("a line record");
         }
-        let mut bufs = ChainBufs::new();
-        let at = bufs.push(batch.as_bytes().to_vec());
-        let lines = u32::try_from(d.lines.len()).expect("a line count");
-        let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
-            kind::pack::deliver(0, d.stream, d.delivery, d.attempt, lines, b.get(at), |c| {
-                f(c)
-            })
-        };
-        chain(
+        let stated = u32::try_from(d.lines.len()).expect("a line count");
+        deliver(
             &mut rec,
-            &format!("deliver.{n}"),
             &inst,
-            kind::slot::deliver,
+            n,
+            d,
+            batch.as_bytes(),
+            stated,
             steps,
-            bufs,
-            pack,
             &mut answer,
         );
     }

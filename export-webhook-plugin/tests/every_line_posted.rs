@@ -12,7 +12,7 @@ use busbar_plugin_sdk::host_side::host_vt::{
     host, set_deployment, set_log_sink, CryptoOut, HostCrypto, Req, StreamDigest,
 };
 use busbar_plugin_sdk::need::op;
-use busbar_plugin_sdk::records::{tag, Records};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_plugin_sdk::typed::egress;
 use golden::{need_res, Deliver};
 use std::cell::RefCell;
@@ -612,4 +612,67 @@ fn a_stopped_delivery_warns_once_with_its_cause_target_and_line() {
             assert_eq!(delivered(&log, 0).1, ack, "{log}");
         }
     }
+}
+
+#[test]
+fn a_malformed_batch_is_refused_whole_before_any_post() {
+    use busbar_plugin_sdk::fail::refused;
+    set_deployment(DEPLOYMENT);
+    let batch = |second: u16| {
+        let mut batch = Reply::new();
+        batch.put(tag::TEXT, b"one").expect("a record");
+        batch.put(second, b"two").expect("a record");
+        batch
+    };
+    for (second, stated, text) in [
+        (tag::TEXT, 3, "core stated 3 lines"),
+        (tag::PAIR, 2, "found record tag"),
+    ] {
+        let log = golden::deliver_as_written(
+            &HOST,
+            &busbar_export_webhook_plugin::PLUGIN,
+            br#"{"url":"https://receiver.example/ingest"}"#,
+            batch(second).as_bytes(),
+            stated,
+            |_| panic!("{text}: nothing may be posted"),
+        );
+        assert_eq!(
+            delivered(&log, 0),
+            (busbar_plugin_sdk::types::Status::REFUSED.0, None),
+            "{log}"
+        );
+        let answer = delivery_result(&log, 0).split_once(' ').expect("bytes").1;
+        let answer = unhex(answer);
+        let fail = Records::new(&answer)
+            .map(|rec| rec.expect("framed records"))
+            .find(|rec| rec.tag == tag::FAIL)
+            .expect("a FAIL record")
+            .body;
+        let code = u32::from_ne_bytes(fail[4..8].try_into().expect("a code"));
+        assert_eq!(code, refused::R_INVALID, "{log}");
+        assert!(String::from_utf8_lossy(fail).contains(text), "{log}");
+    }
+}
+
+/// An upgraded deployment that loses its auth header would otherwise post without it unannounced.
+#[test]
+fn a_dropped_1x_auth_header_is_warned_about() {
+    set_log_sink(record_log);
+    LOGGED.take();
+    golden::export(
+        &HOST,
+        16,
+        &busbar_export_webhook_plugin::PLUGIN,
+        br#"{"url":"https://receiver.example/ingest","auth_header":{"name":"Host","value":{"$secret":1}},"max_inflight_deliveries":8}"#,
+        &[],
+        &[],
+        &[],
+        |_| panic!("a header with an unusable name needs no secret"),
+    );
+    let logged = LOGGED.take();
+    let [(at, 0, text)] = logged.as_slice() else {
+        panic!("one warning: {logged:?}");
+    };
+    assert_eq!(*at, level::WARN);
+    assert!(text.starts_with("removed settings.auth_header:"), "{text}");
 }
